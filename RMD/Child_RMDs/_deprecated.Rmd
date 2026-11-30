@@ -162,3 +162,83 @@ processed_tb <- processed_tb %>% dplyr::select(c( "Setting_Category", "Category"
  processed_tb$`Cost-effectiveness outcomes (in 2024 AUD)` 
 ```
 
+```{r}
+# cost_blocks_tb <-
+# 
+#   purrr::map_dfr(
+# 
+#     seq_along(
+#       raw_data_ls$extended$Results
+#     ),
+# 
+#     function(i) {
+# 
+#       get_cost_blocks(
+# 
+#         raw_data_ls$extended$Results[[i]],
+#         cost_terminator_patterns_chr = cost_terminator_patterns_chr,
+# 
+#         cost_type_patterns_ls = cost_type_patterns_ls
+# 
+#       ) %>%
+# 
+#         dplyr::mutate(
+#           Paper_Index = i
+#         )
+# 
+#     }
+# 
+#   )
+```
+
+
+```{r}
+# cost_details_tb <-
+# 
+#   cost_blocks_tb %>%
+# 
+#   dplyr::rowwise() %>%
+# 
+#   dplyr::mutate(
+# 
+#     Cost_Details =
+# 
+#       list(
+#         get_cost_details(
+#           Cost_Text
+#         )
+#       )
+# 
+#   ) %>%
+# 
+#   tidyr::unnest(
+#     Cost_Details
+#   )
+```
+
+```{r}
+# cost_details_tb <-
+# 
+#   cost_details_tb %>%
+# 
+#   dplyr::mutate(
+# 
+#     Is_Cost_Ratio =
+# 
+#       validate_is_cost_ratio(
+#         Cost_Text
+#       )
+# 
+#   )
+
+```
+
+```{r}
+# cost_details_tb <-
+# 
+#   cost_details_tb %>%
+# 
+#   dplyr::filter(
+#     !Is_Cost_Ratio
+#   )
+```

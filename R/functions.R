@@ -55,6 +55,174 @@ add_prefix_text <- function(
   )
   
 }
+get_clean_cost_text <- function(
+    text_chr,
+    cost_terminator_patterns_chr
+) {
+  
+  if (
+    is.na(text_chr)
+  ) {
+    
+    return(
+      NA_character_
+    )
+    
+  }
+  
+  cutoff_pos_int <-
+    
+    purrr::map_dbl(
+      
+      cost_terminator_patterns_chr,
+      
+      function(pattern_chr) {
+        
+        loc_int <-
+          
+          stringr::str_locate(
+            
+            stringr::str_to_lower(
+              text_chr
+            ),
+            
+            stringr::fixed(
+              stringr::str_to_lower(
+                pattern_chr
+              )
+            )
+            
+          )[1]
+        
+        if (
+          is.na(loc_int)
+        ) {
+          
+          return(
+            Inf
+          )
+          
+        }
+        
+        loc_int
+        
+      }
+      
+    ) %>%
+    
+    min()
+  
+  if (
+    is.finite(
+      cutoff_pos_int
+    )
+  ) {
+    
+    text_chr <-
+      
+      substr(
+        
+        text_chr,
+        
+        1,
+        
+        cutoff_pos_int - 1
+        
+      )
+    
+  }
+  
+  stringr::str_squish(
+    text_chr
+  )
+  
+}
+get_clean_outcome_text <- function(
+    text_chr,
+    outcome_terminator_patterns_chr
+) {
+  
+  if (
+    is.na(text_chr)
+  ) {
+    
+    return(
+      NA_character_
+    )
+    
+  }
+  
+  cutoff_pos_int <-
+    
+    purrr::map_dbl(
+      
+      outcome_terminator_patterns_chr,
+      
+      function(pattern_chr) {
+        
+        loc_int <-
+          
+          stringr::str_locate(
+            
+            stringr::str_to_lower(
+              text_chr
+            ),
+            
+            stringr::fixed(
+              stringr::str_to_lower(
+                pattern_chr
+              )
+            )
+            
+          )[1]
+        
+        if (
+          is.na(loc_int)
+        ) {
+          
+          return(
+            Inf
+          )
+          
+        }
+        
+        loc_int
+        
+      }
+      
+    ) %>%
+    
+    min()
+  
+  if (
+    is.finite(
+      cutoff_pos_int
+    )
+  ) {
+    
+    text_chr <-
+      
+      substr(
+        
+        text_chr,
+        
+        1,
+        
+        cutoff_pos_int - 1
+        
+      )
+    
+  }
+  
+  text_chr %>%
+    
+    stringr::str_remove(
+      "^\\s*:\\s*"
+    ) %>%
+    
+    stringr::str_squish()
+  
+}
 get_clean_temporal_segment <- function(
     text_chr
 ) {
@@ -204,6 +372,269 @@ get_confidence_interval <- function(
       )
     
   )
+  
+}
+get_cost_blocks <- function(
+    text_chr,
+    cost_terminator_patterns_chr,
+    cost_type_patterns_ls,
+    keep_unmatched_rows_lgl = TRUE
+) {
+  
+  if (
+    is.na(text_chr)
+  ) {
+    
+    return(
+      
+      tibble::tibble(
+        
+        Cost_Type =
+          NA_character_,
+        
+        Cost_Text =
+          NA_character_
+        
+      )
+      
+    )
+    
+  }
+  cost_type_patterns_ls <-
+    
+    update_to_normalized_list(
+      cost_type_patterns_ls
+    )
+  matches_tb <- purrr::imap_dfr(
+    
+    cost_type_patterns_ls,
+    
+    function(
+    patterns_chr,
+    cost_type_chr
+    ) {
+      
+      purrr::map_dfr(
+        
+        patterns_chr,
+        
+        function(pattern_chr) {
+          
+          locs_mtx <-
+            
+            stringr::str_locate_all(
+              
+              string =
+                stringr::str_to_lower(
+                  text_chr
+                ),
+              
+              pattern =
+                stringr::fixed(
+                  stringr::str_to_lower(
+                    pattern_chr
+                  )
+                )
+              
+            )[[1]]
+          
+          if (
+            nrow(locs_mtx) == 0
+          ) {
+            
+            return(
+              tibble::tibble()
+            )
+            
+          }
+          
+          tibble::tibble(
+            
+            Cost_Type =
+              cost_type_chr,
+            
+            pattern_chr =
+              pattern_chr,
+            
+            start_int =
+              locs_mtx[,1],
+            
+            end_int =
+              locs_mtx[,2]
+            
+          )
+          
+        }
+        
+      )
+      
+    }
+    
+  )
+  
+  if (
+    nrow(matches_tb) == 0
+  ) {
+    
+    if (
+      keep_unmatched_rows_lgl
+    ) {
+      
+      return(
+        
+        tibble::tibble(
+          
+          Cost_Type =
+            NA_character_,
+          
+          Cost_Text =
+            stringr::str_squish(
+              text_chr
+            )
+          
+        )
+        
+      )
+      
+    }
+    
+    return(
+      tibble::tibble()
+    )
+    
+  }
+  
+  matches_tb <-
+    
+    matches_tb %>%
+    
+    dplyr::mutate(
+      
+      match_width =
+        end_int - start_int
+      
+    ) %>%
+    
+    dplyr::group_by(
+      start_int
+    ) %>%
+    
+    dplyr::slice_max(
+      match_width,
+      n = 1,
+      with_ties = FALSE
+    ) %>%
+    
+    dplyr::ungroup() %>%
+    
+    dplyr::arrange(
+      start_int
+    )
+  
+  out_ls <- vector(
+    "list",
+    nrow(matches_tb)
+  )
+  
+  for (
+    i in seq_len(
+      nrow(matches_tb)
+    )
+  ) {
+    
+    start_pos <-
+      
+      matches_tb$end_int[i] + 1
+    
+    end_pos <-
+      
+      if (
+        i < nrow(matches_tb)
+      ) {
+        
+        matches_tb$start_int[
+          i + 1
+        ] - 1
+        
+      } else {
+        
+        nchar(
+          text_chr
+        )
+        
+      }
+    
+    out_ls[[i]] <-
+      
+      tibble::tibble(
+        
+        Cost_Type =
+          
+          matches_tb$
+          Cost_Type[i],
+        
+        Cost_Text =
+          
+          get_clean_cost_text(
+            
+            substr(
+              
+              text_chr,
+              
+              start_pos,
+              
+              end_pos
+              
+            ),
+            cost_terminator_patterns_chr =
+              cost_terminator_patterns_chr
+            
+          )
+        
+      )
+    
+  }
+  
+  dplyr::bind_rows(
+    out_ls
+  )
+  
+}
+get_cost_details <- function(
+    cost_text_chr
+) {
+  
+  parsed_ls <-
+    
+    get_numeric_result(
+      cost_text_chr
+    )
+  
+  tibble::tibble(
+    
+    Cost_Status =
+      parsed_ls$status,
+    
+    Cost_Value =
+      parsed_ls$value,
+    
+    Cost_Scale =
+      parsed_ls$scale
+    
+  )
+  
+}
+get_cost_value <- function(
+    cost_text_chr
+) {
+  
+  parsed_ls <-
+    
+    get_numeric_result(
+      cost_text_chr
+    )
+  
+  parsed_ls$value
   
 }
 get_detected_dimensions <- function(
@@ -570,6 +1001,158 @@ get_dimension_text <- function(
   text_chr
   
 }
+get_multidimension_outcome_text <- function( ### REDESIGN WITH NEW DATA
+    outcome_text_chr,
+    outcome_dimension_chr,
+    multidimension_outcome_patterns_ls
+) {
+  
+  if (
+    is.na(
+      outcome_dimension_chr
+    )
+  ) {
+    
+    return(
+      outcome_text_chr
+    )
+    
+  }
+  
+  anchor_chr <-
+    
+    multidimension_outcome_patterns_ls[[outcome_dimension_chr]]
+  
+  if (
+    is.null(
+      anchor_chr
+    )
+  ) {
+    
+    return(
+      outcome_text_chr
+    )
+    
+  }
+  
+  text_lower_chr <-
+    
+    stringr::str_to_lower(
+      outcome_text_chr
+    )
+  
+  anchor_loc_int <-
+    
+    stringr::str_locate(
+      
+      text_lower_chr,
+      
+      anchor_chr
+      
+    )[1]
+  
+  if (
+    is.na(
+      anchor_loc_int
+    )
+  ) {
+    
+    return(
+      outcome_text_chr
+    )
+    
+  }
+  
+  if (
+    outcome_dimension_chr %in%
+    c(
+      "DALY",
+      "RELAPSE"
+    )
+  ) {
+    
+    return(
+      
+      stringr::str_squish(
+        
+        substr(
+          
+          outcome_text_chr,
+          
+          anchor_loc_int,
+          
+          nchar(
+            outcome_text_chr
+          )
+          
+        )
+        
+      )
+      
+    )
+    
+  }
+  
+  if (
+    outcome_dimension_chr == "PSP"
+  ) {
+    
+    qaly_anchor_chr <-
+      
+      multidimension_outcome_patterns_ls[["QALY"]]
+    
+    qaly_loc_int <-
+      
+      stringr::str_locate(
+        
+        text_lower_chr,
+        
+        qaly_anchor_chr
+        
+      )[1]
+    
+    end_int <-
+      
+      if (
+        !is.na(
+          qaly_loc_int
+        )
+      ) {
+        
+        qaly_loc_int - 1
+        
+      } else {
+        
+        nchar(
+          outcome_text_chr
+        )
+        
+      }
+    
+    return(
+      
+      stringr::str_squish(
+        
+        substr(
+          
+          outcome_text_chr,
+          
+          anchor_loc_int,
+          
+          end_int
+          
+        )
+        
+      )
+      
+    )
+    
+  }
+  
+  outcome_text_chr
+  
+}
+
 get_normalized_horizon <- function(
     value_chr,
     horizon_patterns_ls) {
@@ -655,9 +1238,24 @@ get_numeric_result <- function(
   
   text_chr <-
     
-    stringr::str_squish(
-      text_chr
-    )
+    text_chr %>%
+    
+    stringr::str_replace_all(
+      stringr::fixed("−"),
+      "-"
+    ) %>%
+    
+    stringr::str_replace_all(
+      stringr::fixed("–"),
+      "-"
+    ) %>%
+    
+    stringr::str_replace_all(
+      stringr::fixed("—"),
+      "-"
+    ) %>%
+    
+    stringr::str_squish()
   
   text_lower_chr <-
     
@@ -723,50 +1321,52 @@ get_numeric_result <- function(
   
   scale_chr <-
     
-    if (
+    dplyr::case_when(
       
       stringr::str_detect(
         text_lower_chr,
-        "million"
-      )
+        "\\bbillion\\b|\\b[0-9.]+\\s*b\\b|\\$[0-9.]+b\\b"
+      ) ~
+        
+        "billion",
       
-    ) {
+      stringr::str_detect(
+        text_lower_chr,
+        "\\bmillion\\b|\\b[0-9.]+\\s*m\\b|\\$[0-9.]+m\\b"
+      ) ~
+        
+        "million",
       
-      "million"
+      TRUE ~
+        
+        NA_character_
       
-    } else {
-      
-      NA_character_
-      
-    }
+    )
   
-  dollar_chr <-
+  currency_chr <-
     
     stringr::str_extract(
       
       text_chr,
       
-      "[-−]?\\$\\s*[0-9,]+(?:\\.[0-9]+)?"
+      "[+-]?(?:AUD\\$|A\\$|USD\\$|\\$)\\s*[0-9,]+(?:\\.[0-9]+)?"
       
     )
   
   if (
-    !is.na(dollar_chr)
+    !is.na(currency_chr)
   ) {
     
     value_chr <-
       
-      stringr::str_remove_all(
-        dollar_chr,
-        "\\$|,"
-      )
-    
-    value_chr <-
+      currency_chr %>%
       
-      chartr(
-        "−",
-        "-",
-        value_chr
+      stringr::str_remove_all(
+        "AUD\\$|A\\$|USD\\$|\\$"
+      ) %>%
+      
+      stringr::str_remove_all(
+        ","
       )
     
     return(
@@ -799,7 +1399,7 @@ get_numeric_result <- function(
       
       text_chr,
       
-      "[-−]?[0-9,]+(?:\\.[0-9]+)?"
+      "[+-]?[0-9,]+(?:\\.[0-9]+)?"
       
     )
   
@@ -809,17 +1409,10 @@ get_numeric_result <- function(
     
     number_chr <-
       
-      stringr::str_remove_all(
-        number_chr,
-        ","
-      )
-    
-    number_chr <-
+      number_chr %>%
       
-      chartr(
-        "−",
-        "-",
-        number_chr
+      stringr::str_remove_all(
+        ","
       )
     
     return(
@@ -860,6 +1453,324 @@ get_numeric_result <- function(
   )
   
 }
+get_outcome_blocks <- function(
+    text_chr,
+    outcome_patterns_ls,
+    outcome_terminator_patterns_chr,
+    keep_unmatched_rows_lgl = TRUE
+) {
+  
+  if (
+    is.na(text_chr)
+  ) {
+    
+    return(
+      
+      tibble::tibble(
+        
+        Outcome_Type =
+          NA_character_,
+        
+        Outcome_Text =
+          NA_character_
+        
+      )
+      
+    )
+    
+  }
+  
+  matches_tb <-
+    
+    purrr::imap_dfr(
+      
+      outcome_patterns_ls,
+      
+      function(
+    patterns_chr,
+    outcome_type_chr
+      ) {
+        
+        purrr::map_dfr(
+          
+          patterns_chr,
+          
+          function(pattern_chr) {
+            
+            locs_mtx <-
+              
+              stringr::str_locate_all(
+                
+                stringr::str_to_lower(
+                  text_chr
+                ),
+                
+                stringr::fixed(
+                  stringr::str_to_lower(
+                    pattern_chr
+                  )
+                )
+                
+              )[[1]]
+            
+            if (
+              nrow(
+                locs_mtx
+              ) == 0
+            ) {
+              
+              return(
+                tibble::tibble()
+              )
+              
+            }
+            
+            tibble::tibble(
+              
+              Outcome_Type =
+                outcome_type_chr,
+              
+              start_int =
+                locs_mtx[, 1],
+              
+              end_int =
+                locs_mtx[, 2]
+              
+            )
+            
+          }
+          
+        )
+        
+      }
+    
+    )
+  
+  if (
+    nrow(matches_tb) == 0
+  ) {
+    
+    if (
+      keep_unmatched_rows_lgl
+    ) {
+      
+      return(
+        
+        tibble::tibble(
+          
+          Outcome_Type =
+            NA_character_,
+          
+          Outcome_Text =
+            
+            stringr::str_squish(
+              text_chr
+            )
+          
+        )
+        
+      )
+      
+    }
+    
+    return(
+      tibble::tibble()
+    )
+    
+  }
+  
+  matches_tb <-
+    
+    matches_tb %>%
+    
+    dplyr::mutate(
+      
+      match_width =
+        
+        end_int -
+        start_int
+      
+    ) %>%
+    
+    dplyr::group_by(
+      start_int
+    ) %>%
+    
+    dplyr::slice_max(
+      
+      match_width,
+      
+      n = 1,
+      
+      with_ties = FALSE
+      
+    ) %>%
+    
+    dplyr::ungroup() %>%
+    
+    dplyr::arrange(
+      start_int
+    )
+  
+  start_pos <-
+    
+    matches_tb$
+    end_int[1] + 1
+  
+  outcome_text_chr <-
+    
+    substr(
+      
+      text_chr,
+      
+      start_pos,
+      
+      nchar(
+        text_chr
+      )
+      
+    )
+  
+  tibble::tibble(
+    
+    Outcome_Type =
+      
+      matches_tb$
+      Outcome_Type[1],
+    
+    Outcome_Text =
+      
+      get_clean_outcome_text(
+        
+        outcome_text_chr,
+        
+        outcome_terminator_patterns_chr =
+          outcome_terminator_patterns_chr
+        
+      )
+    
+  )
+  
+}
+get_outcome_details <- function(
+    outcome_text_chr,
+    outcome_dimension_chr,
+    outcome_value_patterns_ls
+) {
+  
+  tibble::tibble(
+    
+    Outcome_Value =
+      
+      get_outcome_value(
+        
+        outcome_text_chr,
+        
+        outcome_dimension_chr,
+        
+        outcome_value_patterns_ls = outcome_value_patterns_ls
+        
+      )
+    
+  )
+  
+}
+
+get_outcome_value <- function(
+    outcome_text_chr,
+    outcome_dimension_chr,
+    outcome_value_patterns_ls
+) {
+  
+  if (
+    is.na(outcome_dimension_chr)
+  ) {
+    
+    return(
+      NA_real_
+    )
+    
+  }
+  
+  # dimension_patterns_ls <- list(
+  #   
+  #   QALY =
+  #     "[-−+]?[0-9,.]+\\s+QALYs?",
+  #   
+  #   DALY =
+  #     "[-−+]?[0-9,.]+\\s+DALYs?",
+  #   
+  #   PSP =
+  #     "[-−+]?[0-9,.]+\\s+PSP",
+  #   
+  #   RELAPSE =
+  #     "[-−+]?[0-9,.]+\\s+relapse",
+  #   
+  #   K10 =
+  #     "[-−+]?[0-9,.]+\\s+at\\s+[0-9]+\\s+months|[-−+]?[0-9,.]+\\s+point"
+  #   
+  # )
+  
+  pattern_chr <-
+    
+    outcome_value_patterns_ls[[outcome_dimension_chr]]
+  
+  if (
+    is.null(
+      pattern_chr
+    )
+  ) {
+    
+    return(
+      NA_real_
+    )
+    
+  }
+  
+  matched_chr <-
+    
+    stringr::str_extract(
+      
+      outcome_text_chr,
+      
+      stringr::regex(
+        pattern_chr,
+        ignore_case = TRUE
+      )
+      
+    )
+  
+  if (
+    !is.na(
+      matched_chr
+    )
+  ) {
+    
+    parsed_ls <-
+      
+      get_numeric_result(
+        matched_chr
+      )
+    
+    return(
+      parsed_ls$value
+    )
+    
+  }
+  # Fallback:
+  # Dimension already known from heading,
+  # outcome text contains only the value.
+  
+  parsed_ls <-
+    
+    get_numeric_result(
+      outcome_text_chr
+    )
+  
+  parsed_ls$value
+  
+}
+
 get_without_horizon_prefix <- function(
     text_chr,
     horizon_chr
@@ -5085,7 +5996,93 @@ transform_to_extract_ci_values <- function(
     )
   
 }
-
+transform_to_extract_costs <- function(
+    .data,
+    source_col,
+    cost_type_patterns_ls,
+    cost_terminator_patterns_chr
+) {
+  
+  source_col <-
+    rlang::ensym(
+      source_col
+    )
+  
+  .data %>%
+    
+    dplyr::rowwise() %>%
+    
+    dplyr::mutate(
+      
+      Cost_Blocks =
+        
+        list(
+          
+          get_cost_blocks(
+            
+            text_chr =
+              
+              as.character(
+                !!source_col
+              ),
+            
+            cost_type_patterns_ls =
+              cost_type_patterns_ls,
+            
+            cost_terminator_patterns_chr =
+              cost_terminator_patterns_chr
+            
+          )
+          
+        )
+      
+    ) %>%
+    
+    tidyr::unnest(
+      Cost_Blocks
+    ) %>%
+    
+    dplyr::rowwise() %>%
+    
+    dplyr::mutate(
+      
+      Cost_Details =
+        
+        list(
+          
+          get_cost_details(
+            Cost_Text
+          )
+          
+        )
+      
+    ) %>%
+    
+    tidyr::unnest(
+      Cost_Details
+    ) %>%
+    
+    dplyr::mutate(
+      
+      Is_Cost_Ratio =
+        
+        validate_is_cost_ratio(
+          Cost_Text
+        )
+      
+    ) %>%
+    
+    dplyr::filter(
+      !Is_Cost_Ratio
+    ) %>%
+    
+    dplyr::select(
+      
+      -Is_Cost_Ratio
+      
+    )
+  
+}
 transform_to_extract_dimension_text <- function(
     .data,
     source_col,
@@ -6693,6 +7690,48 @@ update_to_normalized_list <- function(
   )
   
 }
+validate_is_cost_ratio <- function(
+    text_chr
+) {
+  
+  stringr::str_detect(
+    
+    stringr::str_to_lower(
+      text_chr
+    ),
+    
+    "cost\\s+per|per\\s+qaly|per\\s+daly|per\\s+mde|per\\s+relapse|per\\s+point"
+    
+  )
+  
+}
+validate_is_outcome_ratio <- function(
+    text_chr,
+    outcome_ratio_patterns_chr
+) {
+  
+  pattern_chr <-
+    
+    paste(
+      
+      outcome_ratio_patterns_chr,
+      
+      collapse = "|"
+      
+    )
+  
+  stringr::str_detect(
+    
+    stringr::str_to_lower(
+      text_chr
+    ),
+    
+    pattern_chr
+    
+  )
+  
+}
+
 validate_logical_flags <- function(
     x,
     flag_name_chr

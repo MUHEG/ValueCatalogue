@@ -23,11 +23,11 @@ nrow(raw_data_ls$extended)
 ```{r}
 processed_tb <- raw_data_ls$summary %>%
   dplyr::left_join(raw_data_ls$extended %>%
-                     dplyr::rename(Comparator_Ext = Comparator) %>%
-                     dplyr::select(c("paper_id", "Comparator_Ext", "Population extract",
+                     dplyr::rename(Comparator_Ext = Comparator,
+                                   Paper_id = "paper_id") %>%
+                     dplyr::select(c("Paper_id", "Comparator_Ext", "Population extract",
                                      "Diagnosis", "Setting", "Setting_Category",
-                                     "Results", "No. intervention evaluated")) %>%
-                     dplyr::rename(Paper_id = "paper_id")) %>%
+                                     "Results", "No. intervention evaluated"))) %>%
 
   dplyr::mutate(
 
@@ -40,6 +40,256 @@ processed_tb <- raw_data_ls$summary %>%
 
 
 ### Define dataset patterns
+
+
+#### Cost ontology
+
+```{r}
+cost_type_patterns_ls <- list(
+
+  Total_Cost = c(
+    "incremental costs (total)",
+    "incremental cost",
+    "incremental costs",
+    "cost savings"
+  ),
+
+  Healthcare_Utilisation_Cost = c(
+    "incremental costs (healthcare utilisation)"
+  ),
+
+  Intervention_Cost = c(
+    # "intervention cost"
+      "intervention cost:",
+  "intervention cost per participant"
+  ),
+  Cost_Saving = c(
+  "cost savings"
+), 
+Mean_Cost = c(
+  "mean cost"
+),
+
+Incremental_Cost = c(
+  "incremental cost"
+)
+  # ,
+  # 
+  # Hospitalisation_Cost = c(
+  #   "hospital cost"
+  # )
+
+)
+cost_terminator_patterns_chr <- c(
+
+  "incremental outcomes",
+
+  "incremental qaly",
+
+  "incremental qalys",
+
+  "incremental daly",
+
+  "incremental dalys",
+
+  "icer",
+
+  "inmb",
+
+  "nmb",
+
+  "roi",
+
+  "probability cost-effective"
+
+)
+```
+
+#### Outcomes ontology
+
+
+
+```{r}
+outcome_dimension_patterns_ls <- list(
+
+  QALY =
+    c(
+      "qaly",
+      "qalys"
+    ),
+
+  DALY =
+    c(
+      "daly",
+      "dalys"
+    ),
+
+  PSP =
+    c(
+      "psp point",
+      "psp points"
+    ),
+
+  MDE_DAY =
+    c(
+      "mde day",
+      "mde days"
+    ),
+
+  RELAPSE =
+    c(
+      "relapse",
+      "relapse case",
+      "relapse cases"
+    ),
+
+  K10 =
+    c(
+      "k10"
+    ),
+
+  MADRS =
+    c(
+      "madrs"
+    )
+
+)
+```
+
+```{r}
+outcome_terminator_patterns_chr <- c(
+
+  "icer",
+
+  "inmb",
+
+  "nmb",
+
+  "roi",
+
+  "probability cost-effective"
+
+)
+```
+
+```{r}
+outcome_patterns_ls <- list(
+
+QALY = c(
+
+  "incremental qalys gained:",
+  "incremental qaly gained:",
+
+  "incremental qalys:",
+  "incremental qaly:"
+
+),
+
+DALY = c(
+
+  "incremental dalys averted:",
+  "incremental daly averted:",
+
+  "incremental dalys:",
+  "incremental daly:"
+
+),
+
+  Outcome = c(
+
+    "incremental outcomes:",
+
+    "incremental outcome:",
+
+    "outcome:"
+
+  )
+
+)
+```
+
+```{r}
+outcome_value_patterns_ls <- list(
+
+  QALY =
+    "[-−+]?[0-9,.]+\\s+QALYs?",
+
+  DALY =
+    "[-−+]?[0-9,.]+\\s+DALYs?",
+  
+  MDE_DAY =
+  "[-−+]?[0-9,.]+\\s+mde\\s+days?",
+
+  PSP =
+    "[-−+]?[0-9,.]+\\s+PSP",
+
+  RELAPSE =
+    "[-−+]?[0-9,.]+\\s+relapse",
+
+  K10 =
+    "[-−+]?[0-9,.]+\\s+at\\s+[0-9]+\\s+months|[-−+]?[0-9,.]+\\s+point"
+
+)
+```
+
+```{r}
+outcome_ratio_patterns_chr <- c(
+
+  "cost per",
+
+  "incremental cost per",
+
+  "icer"
+
+)
+```
+
+```{r}
+multidimension_outcome_patterns_ls <- list(
+
+  QALY =
+    "qaly",
+
+  DALY =
+    "daly",
+
+  MDE_DAY =
+  "mde day",
+  
+  PSP =
+    "psp",
+
+  RELAPSE =
+    "relapse",
+
+  K10 =
+    "k10"
+
+)
+```
+
+```{r}
+outcome_grammar_paper_ids_ls <- list(
+
+  Embedded_CE_Tuple =
+    c("551"),
+
+  Clinical_Outcome_Table =
+    c("538"),
+
+  ICER_Only =
+    c("440"),
+
+  Narrative =
+    c("543","598"),
+
+  Non_Standard_Outcome =
+    c("571")
+
+)
+```
+
+#### Cost-effectiveness ontology
 
 ```{r}
 perspective_patterns_ls <- list(
@@ -279,11 +529,330 @@ category_patterns_ls <- list(
 )
 ```
 
+### Extract costs from extended results narratives
+
+```{r}
+cost_tb <-
+
+  raw_data_ls$extended %>%
+  
+  dplyr::rename(Paper_id = "paper_id") %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Results
+
+  ) %>%
+
+  transform_to_extract_costs(
+
+    source_col =
+      Results,
+
+    cost_type_patterns_ls =
+      cost_type_patterns_ls,
+
+    cost_terminator_patterns_chr =
+      cost_terminator_patterns_chr
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Is_Cost_Ratio =
+
+      validate_is_cost_ratio(
+        Cost_Text
+      )
+
+  ) %>%
+
+  dplyr::filter(
+    !Is_Cost_Ratio
+  )
+```
+
+### Extract outcomes from extended results narratives
+
+```{r}
+outcome_tb <-
+
+  raw_data_ls$extended %>%
+  
+  dplyr::rename(Paper_id = "paper_id") %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Results
+
+  ) %>%
+
+  dplyr::rowwise() %>%
+
+  dplyr::mutate(
+
+    Outcome_Blocks =
+
+      list(
+
+        get_outcome_blocks(
+
+          text_chr =
+            Results,
+
+          outcome_patterns_ls =
+            outcome_patterns_ls,
+
+          outcome_terminator_patterns_chr =
+            outcome_terminator_patterns_chr
+
+        )
+
+      )
+
+  ) %>%
+
+  tidyr::unnest(
+    Outcome_Blocks
+  )
+```
+
+```{r}
+outcome_tb <-
+
+  outcome_tb %>%
+
+  dplyr::mutate(
+
+    Detected_Outcome_Dimensions =
+
+      purrr::pmap_chr(
+
+        list(
+          Outcome_Type,
+          Outcome_Text
+        ),
+
+        function(
+          outcome_type_chr,
+          outcome_text_chr
+        ) {
+
+          if (
+            !is.na(
+              outcome_type_chr
+            ) &&
+            outcome_type_chr %in%
+              c(
+                "QALY",
+                "DALY"
+              )
+          ) {
+
+            return(
+              outcome_type_chr
+            )
+
+          }
+
+          get_detected_dimensions(
+            outcome_text_chr,
+            outcome_dimension_patterns_ls
+          )
+
+        }
+
+      )
+
+  )
+```
+
+```{r}
+outcome_expanded_tb <-
+
+  outcome_tb %>%
+
+  transform_to_expand_result_dimensions(
+
+    source_col =
+      Detected_Outcome_Dimensions,
+
+    output_col =
+      "Outcome_Dimension"
+
+  )
+```
+
+```{r}
+outcome_expanded_tb <-
+
+  outcome_expanded_tb %>%
+
+  transform_to_extract_dimension_text(
+
+    source_col =
+      Outcome_Text,
+
+    dimension_col =
+      Outcome_Dimension,
+
+    output_col =
+      "Outcome_Dimension_Text"
+
+  )
+```
+
+```{r}
+outcome_expanded_tb <-
+
+  outcome_expanded_tb %>%
+
+  dplyr::mutate(
+
+    Needs_Multidimension_Fix =
+
+  Detected_Outcome_Dimensions %in%
+
+    multi_dimension_patterns_chr,
+
+    Final_Outcome_Dimension_Text =
+
+      dplyr::case_when(
+
+        Needs_Multidimension_Fix ~
+
+          purrr::map2_chr(
+
+            Outcome_Text,
+
+            Outcome_Dimension,
+
+            ~ get_multidimension_outcome_text(
+
+                outcome_text_chr = .x,
+
+                outcome_dimension_chr = .y,
+
+                multidimension_outcome_patterns_ls =
+                  multidimension_outcome_patterns_ls
+
+            )
+
+          ),
+
+        TRUE ~
+
+          Outcome_Dimension_Text
+
+      )
+
+  )
+```
+```{r}
+outcome_details_tb <-
+
+  outcome_expanded_tb %>%
+
+  dplyr::rowwise() %>%
+
+  dplyr::mutate(
+
+    Outcome_Details =
+
+      list(
+
+        get_outcome_details(
+
+          outcome_text_chr =
+            Final_Outcome_Dimension_Text,
+
+          outcome_dimension_chr =
+            Outcome_Dimension,
+          
+            outcome_value_patterns_ls =
+    outcome_value_patterns_ls
+
+        )
+
+      )
+
+  ) %>%
+
+  tidyr::unnest(
+    Outcome_Details
+  )
+```
+
+```{r}
+outcome_details_tb <-
+
+  outcome_details_tb %>%
+
+  dplyr::mutate(
+
+    Is_Outcome_Ratio =
+
+      validate_is_outcome_ratio(
+        Outcome_Text,
+        outcome_ratio_patterns_chr = outcome_ratio_patterns_chr)
+
+  )
+```
 
 
 
+```{r}
+grammar_ids_ls <- outcome_grammar_paper_ids_ls
 
-### Clean and expand data
+outcome_details_tb <-
+
+  outcome_details_tb %>%
+
+  dplyr::mutate(
+
+    Outcome_Grammar =
+
+      dplyr::case_when(
+
+  Paper_id %in%
+  grammar_ids_ls$Embedded_CE_Tuple ~
+    "Embedded_CE_Tuple",
+
+  Paper_id %in%
+  grammar_ids_ls$Clinical_Outcome_Table ~
+    "Clinical_Outcome_Table",
+
+  Paper_id %in%
+  grammar_ids_ls$ICER_Only ~
+    "ICER_Only",
+
+  Paper_id %in%
+  grammar_ids_ls$Narrative ~
+    "Narrative",
+
+  Paper_id %in%
+  grammar_ids_ls$Non_Standard_Outcome ~
+    "Non_Standard_Outcome",
+
+  Is_Outcome_Ratio ~
+
+    "Outcome_Ratio",
+
+  TRUE ~
+
+    "Incremental_Outcome"
+
+)
+
+  )
+```
+
+
+### Extract cos-effectiveness results 
 
 ```{r}
 processed_tb <- processed_tb %>%
@@ -292,8 +861,8 @@ processed_tb <- processed_tb %>%
   )
 ```
 
-### Expand multi-perspective result blocks before numbered-item expansion.
-### Preserves Perspective → Intervention hierarchy (e.g. Papers 434, 462, 549).
+#### Expand multi-perspective result blocks before numbered-item expansion.
+Preserves Perspective → Intervention hierarchy (e.g. Papers 434, 462, 549).
 
 ```{r}
 processed_tb <- processed_tb %>%
@@ -1087,9 +1656,180 @@ final_normalized_tb <-
 ```
 
 
+```{r}
+validate_pipeline_regression(final_normalized_tb)
+```
+
+#### Canonical Analysis Tables
 
 ```{r}
-validate_pipeline_regression()
+cost_final_tb <-
+
+  cost_tb %>%
+
+  dplyr::filter(
+
+    !is.na(
+      Cost_Type
+    ),
+
+    Cost_Status ==
+      "Numeric"
+
+  ) %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Cost_Type,
+
+    Cost_Value
+
+  )
+```
+
+
+```{r}
+outcome_final_tb <-
+
+  outcome_details_tb %>%
+
+  dplyr::filter(
+
+    Outcome_Grammar ==
+      "Incremental_Outcome"
+
+  ) %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Outcome_Dimension,
+
+    Outcome_Value
+
+  )
+```
+
+```{r}
+icer_tb <-
+
+  final_normalized_tb %>%
+
+  dplyr::filter(
+
+    Statistic_Type ==
+      "ICER"
+
+  ) %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Result_Dimension,
+
+    Final_Result_Value,
+
+    Final_Result_Status
+
+  )
+```
+
+```{r}
+economic_coverage_tb <-
+
+  dplyr::full_join(
+
+    cost_final_tb %>%
+
+      dplyr::distinct(
+        Paper_id
+      ) %>%
+
+      dplyr::mutate(
+        Has_Cost = TRUE
+      ),
+
+    outcome_final_tb %>%
+
+      dplyr::distinct(
+        Paper_id
+      ) %>%
+
+      dplyr::mutate(
+        Has_Outcome = TRUE
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::full_join(
+
+    icer_tb %>%
+
+      dplyr::distinct(
+        Paper_id
+      ) %>%
+
+      dplyr::mutate(
+        Has_ICER = TRUE
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    dplyr::across(
+
+      c(
+        Has_Cost,
+        Has_Outcome,
+        Has_ICER
+      ),
+
+      ~ tidyr::replace_na(
+          .x,
+          FALSE
+        )
+
+    )
+
+  )
+```
+
+```{r}
+validation_tb <-
+
+  outcome_final_tb %>%
+
+  dplyr::inner_join(
+
+    cost_final_tb,
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::inner_join(
+
+    icer_tb,
+
+    by = c(
+
+      "Paper_id",
+
+      "Outcome_Dimension" =
+        "Result_Dimension"
+
+    )
+
+  )
 ```
 
 
