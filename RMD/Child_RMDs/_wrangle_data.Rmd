@@ -3691,6 +3691,120 @@ dplyr::transmute(
 ```
 
 ```{r}
+economic_evaluation_unit_tb <-
 
+economic_evaluation_unit_tb %>%
+
+dplyr::left_join(
+
+  comparator_metadata_tb,
+
+  by = "Paper_id"
+
+)
+```
+
+
+```{r}
+economic_evaluation_unit_tb <-
+
+economic_evaluation_unit_tb %>%
+
+dplyr::mutate(
+
+  Final_Intervention =
+
+    dplyr::coalesce(
+
+      Comparison_Intervention_Label,
+
+      Metadata_Interventions
+
+    ),
+
+  Final_Comparator =
+
+    dplyr::coalesce(
+
+      Comparison_Comparator_Label,
+
+      Comparator_Metadata
+
+    )
+
+)
+```
+
+```{r}
+economic_evaluation_unit_tb <-
+
+economic_evaluation_unit_tb %>%
+
+dplyr::mutate(
+
+  Assembly_Strategy =
+
+    dplyr::case_when(
+
+      !is.na(
+        Comparison_Comparator_Label
+      ) ~
+        "Explicit_Comparison",
+
+      stringr::str_detect(
+        Final_Intervention,
+        "^\\$|^Dominant|^Dominated"
+      ) ~
+        "Result_Only",
+
+      TRUE ~
+        "Metadata_Linkage"
+
+    )
+
+)
+```
+
+```{r}
+economic_evaluation_unit_candidate_tb <-
+
+economic_evaluation_unit_tb %>%
+
+dplyr::filter(
+
+  Assembly_Strategy %in%
+
+    c(
+      "Explicit_Comparison",
+      "Metadata_Linkage"
+    )
+
+)
+```
+
+```{r}
+economic_evaluation_unit_candidate_tb <-
+
+economic_evaluation_unit_candidate_tb %>%
+
+dplyr::mutate(
+
+  Missing_Intervention =
+
+    is.na(Final_Intervention),
+
+  Missing_Comparator =
+
+    is.na(Final_Comparator),
+
+  Missing_Outcome =
+
+    is.na(Outcome_Measure),
+
+  Missing_CE_Value =
+
+    is.na(Cost_Effectiveness_Value)
+
+)
 ```
 
