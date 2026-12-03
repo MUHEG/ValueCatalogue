@@ -244,6 +244,30 @@ get_clean_temporal_segment <- function(
   out_chr
   
 }
+get_comparison_components <- function(comparison_label_chr) {
+  
+  split_chr <-
+    
+    comparison_label_chr %>%
+    
+    stringr::str_split(
+      "\\s+vs\\s+",
+      n = 2
+    ) %>%
+    
+    purrr::pluck(1)
+  
+  list(
+    
+    Comparison_Intervention_Label =
+      split_chr[1] %||% NA_character_,
+    
+    Comparison_Comparator_Label =
+      split_chr[2] %||% NA_character_
+    
+  )
+  
+}
 get_confidence_interval <- function(
     text_chr
 ) {
@@ -1001,6 +1025,241 @@ get_dimension_text <- function(
   text_chr
   
 }
+get_entity_short_label <- function(
+    entity_label_chr,
+    category_prefixes_chr = c(
+      "Psychotherapy"
+    )
+) {
+  
+  if (is.na(entity_label_chr)) {
+    return(NA_character_)
+  }
+  
+  entity_label_chr <-
+    stringr::str_squish(
+      entity_label_chr
+    )
+  
+  # Rule 1 ---------------------------------------------------------
+  # Acronym in brackets
+  # Family-based treatment (FBT)
+  # --> FBT
+  
+  acronym_chr <-
+    
+    stringr::str_extract(
+      entity_label_chr,
+      "(?<=\\()[A-Z][A-Z0-9\\-+ ]{1,20}(?=\\))"
+    )
+  
+  if (!is.na(acronym_chr)) {
+    
+    return(
+      
+      stringr::str_squish(
+        acronym_chr
+      )
+      
+    )
+    
+  }
+  
+  # Rule 2 ---------------------------------------------------------
+  # Category-prefixed intervention labels
+  #
+  # Psychotherapy: TF-CBT (...)
+  # --> TF-CBT
+  
+  if (
+    stringr::str_detect(
+      entity_label_chr,
+      ":"
+    )
+  ) {
+    
+    prefix_chr <-
+      
+      stringr::str_extract(
+        entity_label_chr,
+        "^[^:]+"
+      ) %>%
+      
+      stringr::str_squish()
+    
+    if (
+      prefix_chr %in%
+      category_prefixes_chr
+    ) {
+      
+      after_colon_chr <-
+        
+        stringr::str_extract(
+          entity_label_chr,
+          "(?<=:\\s).*"
+        ) %>%
+        
+        stringr::str_remove(
+          "\\s*\\(.*$"
+        ) %>%
+        
+        stringr::str_remove(
+          "\\s*;.*$"
+        ) %>%
+        
+        stringr::str_squish()
+      
+      if (
+        !is.na(after_colon_chr) &&
+        nzchar(after_colon_chr)
+      ) {
+        
+        return(
+          after_colon_chr
+        )
+        
+      }
+      
+    }
+    
+  }
+  
+  # Rule 3 ---------------------------------------------------------
+  # Non-category labels with colon
+  #
+  # HYPE + CAT: early specialist services...
+  # --> HYPE + CAT
+  
+  if (
+    stringr::str_detect(
+      entity_label_chr,
+      ":"
+    )
+  ) {
+    
+    before_colon_chr <-
+      
+      stringr::str_extract(
+        entity_label_chr,
+        "^[^:]+"
+      ) %>%
+      
+      stringr::str_squish()
+    
+    if (
+      !is.na(before_colon_chr) &&
+      nzchar(before_colon_chr)
+    ) {
+      
+      return(
+        before_colon_chr
+      )
+      
+    }
+    
+  }
+  
+  # Rule 4 ---------------------------------------------------------
+  # Active intervention (details...)
+  # --> Active intervention
+  
+  before_bracket_chr <-
+    
+    entity_label_chr %>%
+    
+    stringr::str_remove(
+      "\\s*\\(.*$"
+    ) %>%
+    
+    stringr::str_squish()
+  
+  if (
+    !is.na(before_bracket_chr) &&
+    nzchar(before_bracket_chr)
+  ) {
+    
+    return(
+      before_bracket_chr
+    )
+    
+  }
+  
+  # Fallback -------------------------------------------------------
+  
+  entity_label_chr
+  
+}
+get_intervention_category_components <- function(
+    intervention_category_chr
+) {
+  
+  if (is.na(intervention_category_chr)) {
+    
+    return(
+      list(
+        
+        Intervention_Category =
+          NA_character_,
+        
+        Intervention_Subcategory =
+          NA_character_
+        
+      )
+    )
+    
+  }
+  
+  category_chr <-
+    
+    intervention_category_chr %>%
+    
+    stringr::str_extract(
+      "^[^(]+"
+    ) %>%
+    
+    stringr::str_squish()
+  
+  subcategory_chr <-
+    
+    intervention_category_chr %>%
+    
+    stringr::str_extract(
+      "(?<=\\().*(?=\\))"
+    ) %>%
+    
+    stringr::str_squish()
+  
+  list(
+    
+    Intervention_Category =
+      dplyr::na_if(
+        category_chr,
+        ""
+      ),
+    
+    Intervention_Subcategory =
+      dplyr::na_if(
+        subcategory_chr,
+        ""
+      )
+    
+  )
+  
+}
+get_intervention_label <- function(intervention_text_chr) {
+  
+  label_chr <-
+    
+    intervention_text_chr %>%
+    
+    stringr::str_remove("^[^:]+:\\s*") %>%
+    
+    stringr::str_extract("^[^;]+")
+  
+  stringr::str_squish(label_chr)
+  
+}
+
 get_multidimension_outcome_text <- function( ### REDESIGN WITH NEW DATA
     outcome_text_chr,
     outcome_dimension_chr,
@@ -2186,6 +2445,32 @@ get_prefix_text <- function(
   )
   
 }
+get_result_intervention_label <- function(
+    result_text_chr
+) {
+  
+  if (is.na(result_text_chr))
+    return(NA_character_)
+  
+  label_chr <-
+    
+    stringr::str_extract(
+      result_text_chr,
+      "^[^:]+"
+    )
+  
+  label_chr <-
+    
+    stringr::str_squish(
+      label_chr
+    )
+  
+  dplyr::na_if(
+    label_chr,
+    ""
+  )
+  
+}
 get_result_status <- function(
     text_chr,
     result_status_patterns_ls,
@@ -3289,6 +3574,52 @@ get_variant_segment <- function(
       first_start_tb$pattern_chr,
     matched_terminal_pattern_chr =
       first_terminal_tb$pattern_chr
+  )
+  
+}
+
+make_result_classification <- function(label_chr) {
+  
+  label_lower_chr <- stringr::str_to_lower(label_chr)
+  
+  dplyr::case_when(
+    
+    is.na(label_chr) ~
+      NA_character_,
+    
+    stringr::str_detect(
+      label_chr,
+      "^[-−]?\\$|^[-−]?[0-9]"
+    ) ~
+      "Numeric",
+    
+    stringr::str_detect(
+      label_lower_chr,
+      "\\s+vs\\s+"
+    ) ~
+      "Comparison",
+    
+    stringr::str_detect(
+      label_lower_chr,
+      "carers? with|patient with"
+    ) ~
+      "Subgroup",
+    
+    stringr::str_detect(
+      label_lower_chr,
+      "dominant|dominated"
+    ) ~
+      "Status",
+    
+    stringr::str_detect(
+      label_lower_chr,
+      "icer|qaly|daly|cost saving"
+    ) ~
+      "Statistic",
+    
+    TRUE ~
+      "Intervention"
+    
   )
   
 }

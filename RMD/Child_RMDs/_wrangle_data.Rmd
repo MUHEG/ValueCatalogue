@@ -5,9 +5,10 @@ date: "`r Sys.Date()`"
 output: html_document
 ---
 
-## Process and merge input dataset
+## Process data
 
 ### Merge datasets
+
 ```{r}
 length(unique(raw_data_ls$summary$Paper_id))
 ```
@@ -39,7 +40,7 @@ processed_tb <- raw_data_ls$summary %>%
 ```
 
 
-### Define dataset patterns
+### Define ontologies
 
 
 #### Cost ontology
@@ -106,8 +107,6 @@ cost_terminator_patterns_chr <- c(
 ```
 
 #### Outcomes ontology
-
-
 
 ```{r}
 outcome_dimension_patterns_ls <- list(
@@ -370,8 +369,6 @@ perspective_normalization_ls$Societal <-
 
 ```
 
-
-
 ```{r}
 statistic_patterns_ls <- list(
 
@@ -529,7 +526,28 @@ category_patterns_ls <- list(
 )
 ```
 
-### Extract costs from extended results narratives
+
+#### Linkage ontology
+
+```{r}
+reconciliation_types_chr <- c(
+
+  "Exact_Normalized",
+
+  "Alias",
+
+  "Modifier",
+
+  "Decomposition",
+
+  "Missing_Metadata_Entity"
+
+)
+```
+
+### Extract data
+
+#### Extract costs from extended results narratives
 
 ```{r}
 cost_tb <-
@@ -574,7 +592,7 @@ cost_tb <-
   )
 ```
 
-### Extract outcomes from extended results narratives
+#### Extract outcomes from extended results narratives
 
 ```{r}
 outcome_tb <-
@@ -852,7 +870,7 @@ outcome_details_tb <-
 ```
 
 
-### Extract cos-effectiveness results 
+#### Extract cos-effectiveness results 
 
 ```{r}
 processed_tb <- processed_tb %>%
@@ -861,7 +879,7 @@ processed_tb <- processed_tb %>%
   )
 ```
 
-#### Expand multi-perspective result blocks before numbered-item expansion.
+##### Expand multi-perspective result blocks before numbered-item expansion.
 Preserves Perspective → Intervention hierarchy (e.g. Papers 434, 462, 549).
 
 ```{r}
@@ -911,6 +929,30 @@ processed_tb <- processed_tb %>%
   )
 ```
 
+```{r}
+processed_tb <-
+
+processed_tb %>%
+
+dplyr::mutate(
+
+  Intervention_Label =
+
+    dplyr::case_when(
+
+      !is.na(CE_Item_Nbr) ~
+        stringr::str_extract(
+          CE_Item_Text,
+          "^[^:]+"
+        ),
+
+      TRUE ~
+        NA_character_
+
+    )
+
+)
+```
 
 
 ```{r}
@@ -1237,7 +1279,7 @@ processed_tb <- processed_tb %>%
   )
 ```
 
-
+### Normalize data
 
 ```{r}
 temporal_expanded_tb <-
@@ -1306,6 +1348,7 @@ temporal_expanded_tb <-
 
   )
 ```
+
 
 ```{r}
 normalized_tb <-
@@ -1660,7 +1703,1372 @@ final_normalized_tb <-
 validate_pipeline_regression(final_normalized_tb)
 ```
 
-#### Canonical Analysis Tables
+
+### Structure evaluation data
+
+```{r}
+intervention_unit_tb <-
+
+raw_data_ls$summary %>%
+
+transform_to_expand_numbered_items(
+  source_col = `Intervention description`,
+  item_nbr_col = "Intervention_Nbr",
+  item_text_col = "Intervention_Text"
+) %>%
+
+dplyr::mutate(
+
+  Intervention_Label =
+
+    dplyr::case_when(
+
+      !is.na(Intervention_Nbr) ~
+        stringr::str_trim(
+          Intervention_Text
+        ),
+
+      TRUE ~
+        stringr::str_trim(
+          Intervention_Text
+        )
+
+    )
+
+)
+```
+
+```{r}
+intervention_qa_tb <-
+
+intervention_unit_tb %>%
+
+dplyr::count(
+  Paper_id,
+  name = "Extracted_Interventions"
+) %>%
+
+dplyr::left_join(
+
+  raw_data_ls$extended %>%
+
+    dplyr::transmute(
+      Paper_id = paper_id,
+      Expected_Interventions =
+        `No. intervention evaluated`
+    ),
+
+  by = "Paper_id"
+
+) %>%
+
+dplyr::mutate(
+
+  Difference =
+    Extracted_Interventions -
+    Expected_Interventions
+
+) %>%
+
+dplyr::arrange(
+  Difference
+)
+```
+
+
+
+```{r}
+intervention_final_tb <-
+
+intervention_unit_tb %>%
+
+dplyr::group_by(
+  Paper_id
+) %>%
+
+dplyr::mutate(
+
+  Intervention_ID =
+    dplyr::row_number()
+
+) %>%
+
+dplyr::ungroup()
+
+```
+
+```{r}
+intervention_perspective_tb <-
+
+intervention_final_tb %>%
+
+dplyr::rowwise() %>%
+
+dplyr::mutate(
+  .expanded_perspectives =
+    list(
+      get_study_perspective_blocks(
+        perspective_chr = Perspective,
+        perspective_normalization_ls =
+          perspective_normalization_ls
+      )
+    )
+) %>%
+
+tidyr::unnest(
+  .expanded_perspectives
+) %>%
+
+dplyr::ungroup() %>%
+
+dplyr::rename(
+  Intervention_Perspective =
+    Expanded_Perspective
+)
+```
+
+```{r}
+expansion_axes_tb <-
+
+raw_data_ls$extended %>%
+
+dplyr::transmute(
+  
+  Paper_id = paper_id,
+  
+  Expected_Interventions =
+    `No. intervention evaluated`,
+  
+  Study_Perspective =
+    Perspective,
+    
+  Study_Horizon =
+    `Time horizon (Cleaned)`,
+    
+  Consequence_Measures
+  
+) %>%
+
+dplyr::left_join(
+
+  intervention_final_tb %>%
+    
+    dplyr::count(
+      Paper_id,
+      name = "Extracted_Interventions"
+    ),
+  
+  by = "Paper_id"
+
+) %>%
+
+dplyr::left_join(
+
+  final_normalized_tb %>%
+    
+    dplyr::distinct(
+      Paper_id,
+      Normalized_Perspective
+    ) %>%
+    
+    dplyr::count(
+      Paper_id,
+      name = "Extracted_Perspectives"
+    ),
+  
+  by = "Paper_id"
+
+) %>%
+
+dplyr::left_join(
+
+  final_normalized_tb %>%
+    
+    dplyr::filter(
+      !is.na(Result_Dimension)
+    ) %>%
+    
+    dplyr::distinct(
+      Paper_id,
+      Result_Dimension
+    ) %>%
+    
+    dplyr::count(
+      Paper_id,
+      name = "Extracted_Outcomes"
+    ),
+  
+  by = "Paper_id"
+
+) %>%
+
+dplyr::left_join(
+
+  final_normalized_tb %>%
+    
+    dplyr::filter(
+      !is.na(Time_Horizon)
+    ) %>%
+    
+    dplyr::distinct(
+      Paper_id,
+      Time_Horizon
+    ) %>%
+    
+    dplyr::count(
+      Paper_id,
+      name = "Extracted_Horizons"
+    ),
+  
+  by = "Paper_id"
+
+) %>%
+
+dplyr::mutate(
+
+ 
+
+  Extracted_Interventions =
+    tidyr::replace_na(
+      Extracted_Interventions,
+      1L
+    ),
+
+  Extracted_Perspectives =
+    tidyr::replace_na(
+      Extracted_Perspectives,
+      1L
+    ),
+
+  Extracted_Outcomes =
+    tidyr::replace_na(
+      Extracted_Outcomes,
+      0L
+    ),
+
+  Extracted_Horizons =
+    tidyr::replace_na(
+      Extracted_Horizons,
+      1L
+    )
+
+) %>% dplyr::mutate(
+
+  Has_Multiple_Interventions =
+    Extracted_Interventions > 1,
+
+  Has_Multiple_Perspectives =
+    Extracted_Perspectives > 1,
+
+  Has_Multiple_Outcomes =
+    Extracted_Outcomes > 1,
+
+  Has_Multiple_Horizons =
+    Extracted_Horizons > 1
+
+)
+```
+
+```{r}
+expansion_axes_tb <-
+
+expansion_axes_tb %>%
+
+dplyr::mutate(
+
+  Theoretical_Units =
+
+    Extracted_Interventions *
+    Extracted_Perspectives *
+    pmax(Extracted_Outcomes, 1L) *
+    pmax(Extracted_Horizons, 1L)
+
+)
+```
+
+```{r}
+expansion_axes_tb <-
+
+expansion_axes_tb %>%
+
+dplyr::mutate(
+
+  Structure_Type = dplyr::case_when(
+
+    Has_Multiple_Interventions &
+      !Has_Multiple_Perspectives &
+      !Has_Multiple_Outcomes &
+      !Has_Multiple_Horizons ~
+        "Intervention",
+
+    Has_Multiple_Interventions &
+      Has_Multiple_Perspectives &
+      !Has_Multiple_Outcomes &
+      !Has_Multiple_Horizons ~
+        "Intervention × Perspective",
+
+    Has_Multiple_Interventions &
+      !Has_Multiple_Perspectives &
+      Has_Multiple_Outcomes &
+      !Has_Multiple_Horizons ~
+        "Intervention × Outcome",
+
+    Has_Multiple_Interventions &
+      !Has_Multiple_Perspectives &
+      !Has_Multiple_Outcomes &
+      Has_Multiple_Horizons ~
+        "Intervention × Horizon",
+
+    !Has_Multiple_Interventions &
+      Has_Multiple_Perspectives &
+      Has_Multiple_Outcomes &
+      !Has_Multiple_Horizons ~
+        "Perspective × Outcome",
+
+    !Has_Multiple_Interventions &
+      Has_Multiple_Perspectives &
+      !Has_Multiple_Outcomes &
+      Has_Multiple_Horizons ~
+        "Perspective × Horizon",
+
+    TRUE ~
+        "Simple"
+
+  )
+
+)
+```
+
+
+
+```{r}
+results_dimension_tb <-
+
+final_normalized_tb %>%
+
+dplyr::distinct(
+  Paper_id,
+  Result_Dimension,
+  Time_Horizon,
+  Normalized_Perspective
+)
+```
+
+```{r}
+intervention_catalogue_tb <-
+
+intervention_perspective_tb %>%
+
+dplyr::transmute(
+
+  Paper_id,
+
+  Intervention_ID,
+
+  Intervention_Text = stringr::str_squish(
+    Intervention_Text
+  ),
+
+  Intervention_Perspective
+
+) %>%
+
+dplyr::distinct()
+```
+
+
+```{r}
+result_label_tb <-
+
+final_normalized_tb %>%
+
+dplyr::mutate(
+
+  Result_Entity_Label =
+
+    purrr::map_chr(
+      Final_Result_Text,
+      get_result_intervention_label
+    )
+
+)
+
+```
+
+```{r}
+result_label_tb <-
+
+result_label_tb %>%
+
+dplyr::mutate(
+
+  Has_Explicit_Intervention =
+
+    !is.na(
+      Result_Entity_Label
+    ) &
+
+    stringr::str_detect(
+      Result_Entity_Label,
+      "[A-Za-z]"
+    )
+
+)
+```
+
+```{r}
+result_intervention_link_tb <-
+
+result_label_tb %>%
+
+dplyr::filter(
+  Has_Explicit_Intervention
+) %>%
+
+dplyr::select(
+
+  Paper_id,
+
+  Result_Entity_Label,
+
+  Final_Result_Text,
+
+  Result_Dimension,
+
+  Statistic_Type
+
+)
+```
+
+```{r}
+linkage_qa_tb <-
+
+intervention_catalogue_tb %>%
+
+dplyr::group_by(
+  Paper_id
+) %>%
+
+dplyr::summarise(
+
+  Metadata_Interventions =
+
+    paste(
+      sort(
+        unique(
+          Intervention_Text
+        )
+      ),
+      collapse = " | "
+    ),
+
+  .groups = "drop"
+
+) %>%
+
+dplyr::left_join(
+
+  result_intervention_link_tb %>%
+
+    dplyr::group_by(
+      Paper_id
+    ) %>%
+
+    dplyr::summarise(
+
+      Result_Interventions =
+
+        paste(
+          sort(
+            unique(
+              Result_Entity_Label
+            )
+          ),
+          collapse = " | "
+        ),
+
+      .groups = "drop"
+
+    ),
+
+  by = "Paper_id"
+
+)
+```
+
+```{r}
+intervention_catalogue_tb <-
+
+intervention_catalogue_tb %>%
+
+dplyr::mutate(
+
+  Intervention_Label_Normalized =
+
+    Intervention_Text %>%
+
+    stringr::str_to_lower() %>%
+
+    stringr::str_remove(":$") %>%
+
+    stringr::str_squish()
+
+)
+```
+
+
+```{r}
+result_label_tb <-
+
+result_label_tb %>%
+
+dplyr::mutate(
+
+  Result_Label_Normalized =
+
+    Result_Entity_Label %>%
+
+    stringr::str_to_lower() %>%
+
+    stringr::str_remove(":$") %>%
+
+    stringr::str_squish()
+
+)
+```
+
+```{r}
+intervention_result_match_tb <-
+
+result_label_tb %>%
+
+dplyr::left_join(
+
+  intervention_catalogue_tb %>%
+
+    dplyr::select(
+      Paper_id,
+      Intervention_ID,
+      Intervention_Label_Normalized
+    ),
+
+  by = c(
+    "Paper_id",
+    "Result_Label_Normalized" =
+      "Intervention_Label_Normalized"
+  )
+
+)
+```
+
+```{r}
+link_failures_tb <-
+
+intervention_result_match_tb %>%
+
+dplyr::filter(
+  is.na(Intervention_ID),
+  !is.na(Result_Label_Normalized)
+) %>%
+
+dplyr::select(
+  Paper_id,
+  Result_Entity_Label,
+  Final_Result_Text
+)
+```
+
+```{r}
+result_label_tb <-
+
+result_label_tb %>%
+
+dplyr::mutate(
+  Result_Entity_Type =
+    purrr::map_chr(
+      Result_Entity_Label,
+      make_result_classification
+    )
+)
+```
+
+```{r}
+comparison_unit_tb <-
+
+result_label_tb %>%
+
+dplyr::filter(
+  Result_Entity_Type == "Comparison"
+) %>%
+
+dplyr::mutate(
+
+  Comparison_Components =
+
+    purrr::map(
+      Result_Entity_Label,
+      get_comparison_components
+    )
+
+) %>%
+
+tidyr::unnest_wider(
+  Comparison_Components
+)
+
+```
+
+
+### Describe entity system
+
+```{r}
+result_entity_tb <-
+
+result_label_tb %>%
+
+dplyr::filter(
+  Result_Entity_Type %in%
+    c(
+      "Intervention",
+      "Comparison",
+      "Subgroup"
+    )
+) %>%
+
+dplyr::select(
+
+  Paper_id,
+
+  Result_Entity_Label,
+
+  Result_Entity_Type,
+
+  Statistic_Type,
+
+  Result_Dimension,
+
+  Time_Horizon,
+
+  Normalized_Perspective
+
+) %>%
+
+dplyr::distinct()
+```
+
+
+```{r}
+intervention_linkage_qa_tb <-
+
+result_entity_tb %>%
+
+dplyr::filter(
+  Result_Entity_Type == "Intervention"
+) %>%
+
+dplyr::select(
+  Paper_id,
+  Result_Entity_Label
+) %>%
+
+dplyr::distinct()
+```
+
+```{r}
+result_entity_summary_tb <-
+
+result_label_tb %>%
+
+dplyr::count(
+  Result_Entity_Type,
+  sort = TRUE
+)
+```
+
+```{r}
+match_coverage_tb <-
+
+intervention_result_match_tb %>%
+
+dplyr::summarise(
+
+  Total_Rows =
+    dplyr::n(),
+
+  Matched_Rows =
+    sum(
+      !is.na(
+        Intervention_ID
+      )
+    ),
+
+  Match_Rate =
+    Matched_Rows /
+    Total_Rows
+
+)
+```
+
+
+```{r}
+comparison_catalogue_tb <-
+
+comparison_unit_tb %>%
+
+dplyr::distinct(
+
+  Paper_id,
+
+  Comparison_Intervention_Label,
+
+  Comparison_Comparator_Label
+
+)
+```
+
+```{r}
+comparison_counts_tb <-
+
+comparison_catalogue_tb %>%
+
+dplyr::count(
+  Paper_id,
+  name = "Extracted_Comparisons"
+)
+```
+
+```{r}
+expansion_axes_tb <-
+
+expansion_axes_tb %>%
+
+dplyr::left_join(
+  comparison_counts_tb,
+  by = "Paper_id"
+) %>%
+
+dplyr::mutate(
+
+  Extracted_Comparisons =
+
+    tidyr::replace_na(
+      Extracted_Comparisons,
+      0L
+    ),
+
+  Has_Multiple_Comparisons =
+
+    Extracted_Comparisons > 1
+
+)
+```
+
+
+
+```{r}
+paper_structure_tb <-
+
+expansion_axes_tb %>%
+
+dplyr::select(
+
+ Paper_id,
+
+ Structure_Type,
+
+ Extracted_Interventions,
+
+ Extracted_Comparisons,
+
+ Extracted_Perspectives,
+
+ Extracted_Outcomes,
+
+ Extracted_Horizons,
+
+ Has_Multiple_Comparisons,
+
+ Theoretical_Units
+
+)
+```
+
+
+```{r}
+paper_join_diagnostic_tb <-
+
+paper_structure_tb %>%
+
+dplyr::left_join(
+
+  results_dimension_tb %>%
+
+    dplyr::count(
+      Paper_id,
+      name = "Result_Units"
+    ),
+
+  by = "Paper_id"
+
+) %>%
+
+dplyr::left_join(
+
+  intervention_perspective_tb %>%
+
+    dplyr::count(
+      Paper_id,
+      name = "Intervention_Units"
+    ),
+
+  by = "Paper_id"
+
+)
+```
+
+```{r}
+comparison_structure_tb <-
+
+paper_structure_tb %>%
+
+dplyr::filter(
+  Extracted_Comparisons > 0
+) %>%
+
+dplyr::arrange(
+  dplyr::desc(
+    Extracted_Comparisons
+  )
+)
+```
+
+
+
+
+```{r}
+intervention_category_tb <-
+
+raw_data_ls$extended %>%
+
+dplyr::transmute(
+
+  Paper_id = paper_id,
+
+  Intervention_Category
+
+)
+```
+
+```{r}
+intervention_category_tb <-
+
+raw_data_ls$extended %>%
+
+dplyr::transmute(
+
+  Paper_id = paper_id,
+
+  Intervention_Category_Raw =
+    Intervention_Category
+
+) %>%
+
+dplyr::mutate(
+
+  Category_Components =
+
+    purrr::map(
+      Intervention_Category_Raw,
+      get_intervention_category_components
+    )
+
+) %>%
+
+tidyr::unnest_wider(
+  Category_Components
+)
+```
+
+```{r}
+intervention_category_tb <-
+
+intervention_category_tb %>%
+
+dplyr::mutate(
+
+  Has_Embedded_Categories =
+
+    stringr::str_detect(
+
+      Intervention_Category_Raw,
+
+      "^\\(1\\)"
+
+    )
+
+)
+```
+
+
+```{r}
+intervention_ontology_tb <-
+
+intervention_category_tb %>%
+
+dplyr::select(
+
+  Paper_id,
+
+  Intervention_Category,
+
+  Intervention_Subcategory,
+
+  Has_Embedded_Categories
+
+) %>%
+
+dplyr::distinct()
+```
+
+
+```{r}
+metadata_intervention_tb <-
+
+intervention_catalogue_tb %>%
+
+dplyr::select(
+  Paper_id,
+  Intervention_Text
+) %>%
+
+dplyr::distinct() %>%
+
+dplyr::mutate(
+  Metadata_Entity_Type =
+    "Intervention"
+)
+```
+
+```{r}
+result_intervention_tb <-
+
+result_entity_tb %>%
+
+dplyr::filter(
+  Result_Entity_Type == "Intervention"
+) %>%
+
+dplyr::transmute(
+  Paper_id,
+  Result_Entity_Label,
+  Result_Entity_Type
+)
+```
+
+
+```{r}
+result_comparison_tb <-
+
+comparison_catalogue_tb %>%
+
+dplyr::transmute(
+  Paper_id,
+  Result_Entity_Label =
+    Comparison_Intervention_Label,
+  Result_Entity_Type =
+    "Comparison_Intervention"
+)
+```
+
+```{r}
+entity_linkage_inventory_tb <-
+
+dplyr::bind_rows(
+
+  metadata_intervention_tb,
+
+  result_intervention_tb,
+
+  result_comparison_tb
+
+)
+```
+
+
+```{r}
+metadata_entity_tb <-
+
+intervention_catalogue_tb %>%
+
+dplyr::transmute(
+
+  Paper_id,
+
+  Entity_Label =
+    Intervention_Text,
+
+  Entity_Source =
+    "Metadata",
+
+  Entity_Type =
+    "Intervention"
+
+)
+```
+
+
+```{r}
+result_entity_inventory_tb <-
+
+result_entity_tb %>%
+
+dplyr::transmute(
+
+  Paper_id,
+
+  Entity_Label =
+    Result_Entity_Label,
+
+  Entity_Source =
+    "Results",
+
+  Entity_Type =
+    Result_Entity_Type
+
+)
+```
+
+```{r}
+comparison_entity_tb <-
+
+comparison_catalogue_tb %>%
+
+dplyr::transmute(
+
+  Paper_id,
+
+  Entity_Label =
+    Comparison_Intervention_Label,
+
+  Entity_Source =
+    "Comparison",
+
+  Entity_Type =
+    "Comparison_Intervention"
+
+)
+```
+
+```{r}
+entity_inventory_tb <-
+
+dplyr::bind_rows(
+
+  metadata_entity_tb,
+
+  result_entity_inventory_tb,
+
+  comparison_entity_tb
+
+)
+```
+
+
+### Reconcile entities
+
+```{r}
+entity_normalization_tb <-
+
+intervention_catalogue_tb %>%
+
+dplyr::distinct(
+  Paper_id,
+  Intervention_Text
+) %>%
+
+dplyr::mutate(
+
+  Entity_Short_Label =
+
+    purrr::map_chr(
+
+      Intervention_Text,
+
+      get_entity_short_label,
+
+      category_prefixes_chr =
+        c(
+          "Psychotherapy"
+        )
+
+    )
+
+)
+```
+
+
+```{r}
+comparison_linkage_tb <-
+
+comparison_catalogue_tb %>%
+
+dplyr::left_join(
+
+  entity_normalization_tb %>%
+
+    dplyr::select(
+      Paper_id,
+      Intervention_Text,
+      Entity_Short_Label
+    ),
+
+  by = c(
+    "Paper_id",
+    "Comparison_Intervention_Label" =
+      "Entity_Short_Label"
+  )
+
+) %>%
+
+dplyr::mutate(
+
+  Match_Found =
+    !is.na(
+      Intervention_Text
+    )
+
+)
+```
+
+
+```{r}
+metadata_gap_tb <-
+
+comparison_linkage_tb %>%
+
+dplyr::filter(
+  !Match_Found
+) %>%
+
+dplyr::select(
+  Paper_id,
+  Comparison_Intervention_Label
+) %>%
+
+dplyr::distinct()
+```
+
+```{r}
+entity_coverage_tb <-
+
+comparison_linkage_tb %>%
+
+dplyr::group_by(
+  Paper_id
+) %>%
+
+dplyr::summarise(
+
+  Total_Comparisons =
+    dplyr::n(),
+
+  Matched_Comparisons =
+    sum(
+      Match_Found,
+      na.rm = TRUE
+    ),
+
+  Unmatched_Comparisons =
+    Total_Comparisons -
+    Matched_Comparisons,
+
+  Coverage =
+    Matched_Comparisons /
+    Total_Comparisons,
+
+  .groups = "drop"
+
+) %>%
+
+dplyr::arrange(
+  Coverage
+)
+```
+
+```{r}
+entity_reconciliation_tb <-
+
+comparison_linkage_tb %>%
+
+dplyr::mutate(
+
+  Reconciliation_Type =
+
+    dplyr::case_when(
+
+      Match_Found ~
+        "Exact_Normalized",
+
+      Paper_id == "438" ~
+        "Missing_Metadata_Entity",
+
+      Paper_id == "449" ~
+        "Modifier",
+
+      Paper_id == "504" ~
+        "Alias",
+
+      Paper_id == "432" ~
+        "Decomposition",
+
+      TRUE ~
+        "Unclassified"
+
+    )
+
+)
+```
+
+
+```{r}
+entity_alias_tb <-
+
+entity_reconciliation_tb %>%
+
+dplyr::filter(
+  Reconciliation_Type == "Alias"
+) %>%
+
+dplyr::transmute(
+
+  Paper_id,
+
+  Canonical_Label =
+
+    dplyr::case_when(
+
+      Comparison_Intervention_Label == "Active" ~
+        "Active dietitian-led telehealth intervention",
+
+      Comparison_Intervention_Label == "Passive" ~
+        "A passive self-guided version",
+
+      TRUE ~
+        NA_character_
+
+    ),
+
+  Alias_Label =
+    Comparison_Intervention_Label
+
+)
+```
+
+```{r}
+entity_modifier_tb <-
+
+entity_reconciliation_tb %>%
+
+dplyr::filter(
+  Reconciliation_Type == "Modifier"
+) %>%
+
+dplyr::mutate(
+
+  Base_Entity =
+
+    stringr::str_remove(
+      Comparison_Intervention_Label,
+      "\\s*\\([^)]*\\)"
+    ),
+
+  Modifier =
+
+    stringr::str_extract(
+      Comparison_Intervention_Label,
+      "(?<=\\()[^)]+(?=\\))"
+    )
+
+)
+```
+
+```{r}
+entity_decomposition_tb <-
+
+entity_reconciliation_tb %>%
+
+dplyr::filter(
+  Reconciliation_Type == "Decomposition"
+)
+```
+
+
+```{r}
+entity_reconciliation_summary_tb <-
+
+entity_reconciliation_tb %>%
+
+dplyr::count(
+  Reconciliation_Type,
+  sort = TRUE
+) %>%
+
+dplyr::mutate(
+
+  Proportion =
+    round(
+      n / sum(n),
+      3
+    )
+
+)
+```
+
+
+```{r}
+entity_reconciliation_rules_tb <-
+
+tibble::tribble(
+
+  ~Reconciliation_Type,
+  ~Resolution_Method,
+
+  "Exact_Normalized",
+  "Use normalized entity label",
+
+  "Alias",
+  "Match alias to canonical entity",
+
+  "Modifier",
+  "Separate base entity and modifier",
+
+  "Decomposition",
+  "Manual mapping required",
+
+  "Missing_Metadata_Entity",
+  "Create result-derived entity"
+
+)
+```
+
+
+```{r}
+entity_reconciliation_examples_tb <-
+
+entity_reconciliation_tb %>%
+
+dplyr::group_by(
+  Reconciliation_Type
+) %>%
+
+dplyr::slice_head(
+  n = 5
+) %>%
+
+dplyr::ungroup()
+```
+
+### Create analysis outputs
 
 ```{r}
 cost_final_tb <-
@@ -1713,6 +3121,31 @@ outcome_final_tb <-
   )
 ```
 
+
+```{r}
+outcome_summary_tb <-
+
+outcome_final_tb %>%
+
+dplyr::group_by(
+  Paper_id
+) %>%
+
+dplyr::summarise(
+
+  Outcome_Dimensions =
+    paste(
+      unique(
+        Outcome_Dimension
+      ),
+      collapse = "; "
+    ),
+
+  .groups = "drop"
+
+)
+```
+
 ```{r}
 icer_tb <-
 
@@ -1736,6 +3169,25 @@ icer_tb <-
     Final_Result_Status
 
   )
+```
+
+```{r}
+icer_summary_tb <-
+
+icer_tb %>%
+
+dplyr::group_by(
+  Paper_id
+) %>%
+
+dplyr::summarise(
+
+  ICER_Count =
+    dplyr::n(),
+
+  .groups = "drop"
+
+)
 ```
 
 ```{r}
@@ -1832,150 +3284,413 @@ validation_tb <-
   )
 ```
 
-
-
-### QA diagnostics
+### Create summary object
 
 ```{r}
-normalization_candidates_tb <-
+pipeline_diagnostics_tb <-
 
-  processed_tb %>%
+tibble::tibble(
 
-  dplyr::filter(
+  Metric = c(
 
-    Needs_Horizon_Expansion |
+    "Papers",
 
-      Needs_Subgroup_Expansion
+    "Interventions",
 
-  )
+    "Comparisons",
 
-```
+    "Result Entities",
 
-```{r}
-final_normalized_tb %>%
+    "Coverage Rate"
 
-  dplyr::count(
-    Final_Result_Status,
-    sort = TRUE
-  )
-```
+  ),
 
-```{r}
-final_normalized_tb %>%
+  Value = c(
 
-  dplyr::summarise(
+    dplyr::n_distinct(
+      processed_tb$Paper_id
+    ),
 
-    N = dplyr::n(),
+    nrow(
+      intervention_catalogue_tb
+    ),
 
-    Numeric =
-      sum(
-        Final_Result_Status == "Numeric",
+    nrow(
+      comparison_catalogue_tb
+    ),
+
+    nrow(
+      result_entity_tb
+    ),
+
+    round(
+      mean(
+        entity_coverage_tb$Coverage,
         na.rm = TRUE
       ),
+      3
+    )
 
-    Dominant =
-      sum(
-        Final_Result_Status == "Dominant",
-        na.rm = TRUE
-      ),
-
-    Dominated =
-      sum(
-        Final_Result_Status == "Dominated",
-        na.rm = TRUE
-      ),
-
-    Similar =
-      sum(
-        Final_Result_Status == "Similar",
-        na.rm = TRUE
-      )
-
-  )
-```
-
-
-*One observation (Paper 511) remained classified as Unknown due to a shared dominance statement reported jointly for DALYs averted and MDE days averted. The issue arises from multidimensional result parsing rather than status classification.*
-
-
-
-
-### Filter dataset (should be on nomalized....)
-
-```{r}
-# processed_tb <- processed_tb %>%
-#   dplyr::filter(Quality == "H")
-```
-
-```{r}
-# nrow(processed_tb)
-```
-```{r}
-# processed_tb <- processed_tb %>%
-#     transform_to_filtered_patterns(col = `Evaluation methods`,
-#                                    allowable_patterns_chr = "CUA")
-```
-
-```{r}
-# nrow(processed_tb)
-```
-
-
-### For the future
-
-Review uncovered outcome dimensions
-- suicide attempt prevented
-- NSSI episode prevented
-
-Multi-dimension ICER expansion
-
-Paper 538
-
-Dimensions:
-- Suicide attempt prevented
-- NSSI episode prevented
-- ED visit avoided
-- Psychiatric ...
-<!-- - ED visit avoided -->
-
-```{r}
-candidate_result_dimensions_ls <- list(
-
-  SUICIDE_ATTEMPT = c(
-    "suicide attempt prevented",
-    "suicide attempts prevented"
-  ),
-
-  NSSI_EPISODE = c(
-    "nssi episode prevented",
-    "nssi episodes prevented",
-    "non-suicidal self-injury episodes prevented"
-  ),
-
-  ED_VISIT = c(
-    "ed visit avoided",
-    "ed visits avoided"
-  ),
-
-  PSYCHIATRIC_ADMISSION = c(
-    "psychiatric admission avoided",
-    "psychiatric admissions avoided"
-  ),
-
-  PSYCHIATRIC_INPATIENT_DAY = c(
-    "psychiatric inpatient day avoided",
-    "psychiatric inpatient days avoided"
   )
 
 )
 ```
 
+### Build synthesis dataset
 
-Also...build validate_ce_completeness() function to check:
+```{r}
+economic_comparison_unit_tb <-
 
-Flag, Trigger
-Missing_ICER_Value, 	CEA/CUA but no ICER extracted
-Outcome_Not_Represented,	Outcome text mentions measures not mapped to dimensions
-Multi_Perspective_Underreported,	Perspectives mentioned but only one result extracted
-Unexpected_Dimension_Count,	Multiple outcome measures but one CE result
-Potential_Missing_Extraction,	Study reports richer outcomes than extraction suggests
+comparison_catalogue_tb
+```
+
+```{r}
+economic_comparison_unit_tb <-
+
+economic_comparison_unit_tb %>%
+
+dplyr::left_join(
+
+  raw_data_ls$summary %>%
+
+    dplyr::select(
+
+      Paper_id,
+
+      `Evaluation methods`,
+
+      `Time horizon`
+
+    ),
+
+  by = "Paper_id"
+
+)
+```
+
+```{r}
+economic_comparison_enriched_tb <-
+
+economic_comparison_unit_tb %>%
+
+dplyr::left_join(
+
+  final_normalized_tb %>%
+
+    dplyr::distinct(
+      Paper_id,
+      Normalized_Perspective,
+      Result_Dimension,
+      Statistic_Type,
+      Final_Result_Value,
+      Final_Result_Status
+    ),
+
+  by = "Paper_id"
+
+)
+```
+```{r}
+comparison_result_density_tb <-
+
+economic_comparison_enriched_tb %>%
+
+dplyr::count(
+
+  Paper_id,
+
+  Comparison_Intervention_Label,
+
+  Comparison_Comparator_Label,
+
+  name = "Rows"
+
+)
+```
+
+```{r}
+comparison_result_candidates_tb <-
+
+final_normalized_tb %>%
+
+dplyr::filter(
+  Statistic_Type == "ICER"
+) %>%
+
+dplyr::select(
+
+  Paper_id,
+
+  Final_Result_Text,
+
+  Result_Dimension,
+
+  Final_Result_Value
+
+)
+```
+
+```{r}
+comparison_result_tb <-
+
+final_normalized_tb %>%
+
+dplyr::filter(
+  Statistic_Type == "ICER"
+) %>%
+
+dplyr::mutate(
+
+  Comparison_Label =
+
+    stringr::str_remove(
+      Final_Result_Text,
+      ":.*$"
+    )
+
+) 
+
+```
+
+```{r}
+comparison_result_tb <-
+
+comparison_result_tb %>%
+
+dplyr::mutate(
+
+  Comparison_Components =
+
+    purrr::map(
+      Comparison_Label,
+      get_comparison_components
+    )
+
+) %>%
+
+tidyr::unnest_wider(
+  Comparison_Components
+)
+```
+
+```{r}
+economic_case_tb <-
+
+comparison_result_tb %>%
+
+dplyr::mutate(
+
+  Linkage_Status =
+
+    dplyr::case_when(
+
+      !is.na(
+        Comparison_Comparator_Label
+      ) ~
+        "Explicit_Comparison",
+
+      TRUE ~
+        "Requires_Metadata_Linkage"
+
+    )
+
+)
+```
+
+```{r}
+evaluation_unit_strategy_tb <-
+
+expansion_axes_tb %>%
+
+dplyr::transmute(
+
+  Paper_id,
+
+  Extracted_Comparisons,
+
+  Evaluation_Assembly_Strategy =
+
+    dplyr::case_when(
+
+      Extracted_Comparisons > 0 ~
+        "Comparison_Driven",
+
+      TRUE ~
+        "Metadata_Driven"
+
+    )
+
+)
+```
+
+```{r}
+evaluation_unit_inputs_tb <-
+
+tibble::tibble(
+
+  Dataset = c(
+
+    "Costs",
+    "Outcomes",
+    "ICERs",
+    "Comparisons",
+    "Structures"
+
+  ),
+
+  Rows = c(
+
+    nrow(cost_final_tb),
+
+    nrow(outcome_final_tb),
+
+    nrow(icer_tb),
+
+    nrow(comparison_catalogue_tb),
+
+    nrow(paper_structure_tb)
+
+  )
+
+)
+```
+
+```{r}
+economic_evaluation_unit_tb <-
+
+final_normalized_tb %>%
+
+dplyr::filter(
+  Statistic_Type == "ICER"
+) %>%
+
+dplyr::transmute(
+
+  Paper_id,
+
+  Evaluation_Method =
+    `Evaluation methods`,
+
+  Perspective =
+    Normalized_Perspective,
+
+  Time_Horizon,
+
+  Outcome_Measure =
+    Result_Dimension,
+
+  Statistic_Type,
+
+  Cost_Effectiveness_Value =
+    Final_Result_Value,
+
+  Cost_Effectiveness_Status =
+    Final_Result_Status,
+
+  Final_Result_Text
+
+)
+```
+
+```{r}
+comparison_link_tb <-
+
+comparison_result_tb %>%
+
+dplyr::transmute(
+
+  Paper_id,
+
+  Final_Result_Text,
+
+  Comparison_Intervention_Label,
+
+  Comparison_Comparator_Label,
+
+  Linkage_Status =
+
+    dplyr::case_when(
+
+      !is.na(
+        Comparison_Comparator_Label
+      ) ~
+        "Explicit_Comparison",
+
+      TRUE ~
+        "Requires_Metadata_Linkage"
+
+    )
+
+)
+```
+
+
+```{r}
+economic_evaluation_unit_tb <-
+
+economic_evaluation_unit_tb %>%
+
+dplyr::left_join(
+
+  comparison_link_tb,
+
+  by = c(
+    "Paper_id",
+    "Final_Result_Text"
+  )
+
+)
+```
+```{r}
+metadata_units_tb <-
+
+intervention_catalogue_tb %>%
+
+dplyr::group_by(
+  Paper_id
+) %>%
+
+dplyr::summarise(
+
+  Metadata_Interventions =
+
+    paste(
+      Intervention_Text,
+      collapse = " | "
+    ),
+
+  .groups = "drop"
+
+)
+```
+
+```{r}
+economic_evaluation_unit_tb <-
+
+economic_evaluation_unit_tb %>%
+
+dplyr::left_join(
+  metadata_units_tb,
+  by = "Paper_id"
+)
+```
+
+```{r}
+comparator_metadata_tb <-
+
+raw_data_ls$extended %>%
+
+dplyr::transmute(
+
+  Paper_id = paper_id,
+
+  Comparator_Metadata =
+    Comparator
+
+)
+```
+
+```{r}
+
+```
+

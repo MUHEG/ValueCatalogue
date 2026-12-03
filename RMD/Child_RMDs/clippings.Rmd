@@ -1,0 +1,146 @@
+
+### QA diagnostics
+
+```{r}
+normalization_candidates_tb <-
+
+  processed_tb %>%
+
+  dplyr::filter(
+
+    Needs_Horizon_Expansion |
+
+      Needs_Subgroup_Expansion
+
+  )
+
+```
+
+```{r}
+final_normalized_tb %>%
+
+  dplyr::count(
+    Final_Result_Status,
+    sort = TRUE
+  )
+```
+
+```{r}
+final_normalized_tb %>%
+
+  dplyr::summarise(
+
+    N = dplyr::n(),
+
+    Numeric =
+      sum(
+        Final_Result_Status == "Numeric",
+        na.rm = TRUE
+      ),
+
+    Dominant =
+      sum(
+        Final_Result_Status == "Dominant",
+        na.rm = TRUE
+      ),
+
+    Dominated =
+      sum(
+        Final_Result_Status == "Dominated",
+        na.rm = TRUE
+      ),
+
+    Similar =
+      sum(
+        Final_Result_Status == "Similar",
+        na.rm = TRUE
+      )
+
+  )
+```
+
+
+*One observation (Paper 511) remained classified as Unknown due to a shared dominance statement reported jointly for DALYs averted and MDE days averted. The issue arises from multidimensional result parsing rather than status classification.*
+
+
+
+
+### Filter dataset (should be on nomalized....)
+
+```{r}
+# processed_tb <- processed_tb %>%
+#   dplyr::filter(Quality == "H")
+```
+
+```{r}
+# nrow(processed_tb)
+```
+```{r}
+# processed_tb <- processed_tb %>%
+#     transform_to_filtered_patterns(col = `Evaluation methods`,
+#                                    allowable_patterns_chr = "CUA")
+```
+
+```{r}
+# nrow(processed_tb)
+```
+
+
+### For the future
+
+Review uncovered outcome dimensions
+- suicide attempt prevented
+- NSSI episode prevented
+
+Multi-dimension ICER expansion
+
+Paper 538
+
+Dimensions:
+- Suicide attempt prevented
+- NSSI episode prevented
+- ED visit avoided
+- Psychiatric ...
+<!-- - ED visit avoided -->
+
+```{r}
+candidate_result_dimensions_ls <- list(
+
+  SUICIDE_ATTEMPT = c(
+    "suicide attempt prevented",
+    "suicide attempts prevented"
+  ),
+
+  NSSI_EPISODE = c(
+    "nssi episode prevented",
+    "nssi episodes prevented",
+    "non-suicidal self-injury episodes prevented"
+  ),
+
+  ED_VISIT = c(
+    "ed visit avoided",
+    "ed visits avoided"
+  ),
+
+  PSYCHIATRIC_ADMISSION = c(
+    "psychiatric admission avoided",
+    "psychiatric admissions avoided"
+  ),
+
+  PSYCHIATRIC_INPATIENT_DAY = c(
+    "psychiatric inpatient day avoided",
+    "psychiatric inpatient days avoided"
+  )
+
+)
+```
+
+
+Also...build validate_ce_completeness() function to check:
+
+Flag, Trigger
+Missing_ICER_Value, 	CEA/CUA but no ICER extracted
+Outcome_Not_Represented,	Outcome text mentions measures not mapped to dimensions
+Multi_Perspective_Underreported,	Perspectives mentioned but only one result extracted
+Unexpected_Dimension_Count,	Multiple outcome measures but one CE result
+Potential_Missing_Extraction,	Study reports richer outcomes than extraction suggests
