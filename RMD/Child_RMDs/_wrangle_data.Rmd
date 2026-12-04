@@ -433,6 +433,19 @@ result_dimension_patterns_ls <- list(
 ```
 
 ```{r}
+result_dimension_separator_patterns_chr <- c(
+
+  "\\s+and\\s+",
+
+  "\\s*&\\s*",
+
+  "\\s*;\\s*"
+
+)
+```
+
+
+```{r}
 result_status_patterns_ls <- list(
 
   Dominated = c(
@@ -717,6 +730,11 @@ outcome_expanded_tb <-
 
     dimension_col =
       Outcome_Dimension,
+    
+    detected_dimensions_col =
+    Detected_Outcome_Dimensions,
+    
+    dimension_separator_patterns_chr = result_dimension_separator_patterns_chr,
 
     output_col =
       "Outcome_Dimension_Text",
@@ -885,8 +903,8 @@ processed_tb <- processed_tb %>%
   )
 ```
 
-##### Expand multi-perspective result blocks before numbered-item expansion.
-Preserves Perspective → Intervention hierarchy (e.g. Papers 434, 462, 549).
+
+<!-- Preserves Perspective → Intervention hierarchy (e.g. Papers 434, 462, 549). -->
 
 ```{r}
 processed_tb <- processed_tb %>%
@@ -906,13 +924,46 @@ processed_tb <- processed_tb %>%
 ```
 
 
+
+```{r}
+processed_tb <- processed_tb  %>%
+
+  transform_to_expand_ce_statistics(
+
+    source_col =
+      CE_Results_Raw,
+
+    statistic_patterns_ls =
+      statistic_patterns_ls,
+
+    statistic_col =
+      "Statistic_Type",
+
+    statistic_text_col =
+      "Statistic_Text",
+
+    original_text_col =
+      "Statistic_Source"
+
+  )
+```
+
+
+```{r}
+nrow(processed_tb)
+```
+```{r}
+tb_after_ce_statistics <- processed_tb
+```
+
+
 ```{r}
 processed_tb <- processed_tb %>%
 
   transform_to_expand_numbered_items(
 
     source_col =
-      CE_Results_Raw,
+      Statistic_Text,
 
     item_nbr_col =
       "CE_Item_Nbr",
@@ -934,6 +985,12 @@ processed_tb <- processed_tb %>%
 
   )
 ```
+
+```{r}
+tb_after_numbered_items <- processed_tb
+```
+
+
 
 ```{r}
 processed_tb <-
@@ -1001,6 +1058,10 @@ processed_tb <- processed_tb  %>%
 ```{r}
 nrow(processed_tb)
 ```
+```{r}
+tb_after_trailing_text <- processed_tb
+```
+
 
 ```{r}
 processed_tb <- processed_tb  %>%
@@ -1029,35 +1090,12 @@ processed_tb <- processed_tb  %>%
 ```{r}
 nrow(processed_tb)
 ```
-
-
 ```{r}
-processed_tb <- processed_tb  %>%
-
-  transform_to_expand_ce_statistics(
-
-    source_col =
-      CE_Item_Text,
-
-    statistic_patterns_ls =
-      statistic_patterns_ls,
-
-    statistic_col =
-      "Statistic_Type",
-
-    statistic_text_col =
-      "Statistic_Text",
-
-    original_text_col =
-      "Statistic_Source"
-
-  )
+tb_after_unnumbered_perspectives <- processed_tb
 ```
 
 
-```{r}
-nrow(processed_tb)
-```
+
 
 ```{r}
 processed_tb <- processed_tb %>%
@@ -1065,6 +1103,10 @@ processed_tb <- processed_tb %>%
   transform_to_extract_result_dimensions(
 
     source_cols = list(
+      
+      rlang::sym(
+      "Statistic_Context"
+      ),
 
       rlang::sym(
         "CE_Pre_Item_Text"
@@ -1093,6 +1135,9 @@ processed_tb <- processed_tb %>%
 nrow(processed_tb)
 ```
 
+
+
+
 ```{r}
 processed_tb <- processed_tb %>%
 
@@ -1112,15 +1157,24 @@ nrow(processed_tb)
 ```
 
 ```{r}
+tb_after_result_dimensions <- processed_tb
+```
+
+```{r}
 processed_tb <- processed_tb %>%
 
   transform_to_extract_dimension_text(
 
     source_col =
-      Statistic_Text,
+      CE_Item_Text,
 
     dimension_col =
       "Result_Dimension",
+    
+    detected_dimensions_col =
+    "Detected_Result_Dimensions",
+    
+    dimension_separator_patterns_chr = result_dimension_separator_patterns_chr,
 
     output_col =
       "Dimension_Text",
@@ -1714,7 +1768,13 @@ final_normalized_tb <-
 
 
 ```{r}
-validate_pipeline_regression(final_normalized_tb)
+validate_paper_statistic_blocks(
+  final_normalized_tb
+)
+
+# validate_pipeline_regression(
+#   final_normalized_tb
+# )
 ```
 
 
@@ -2519,7 +2579,7 @@ dplyr::left_join(
 
     dplyr::count(
       Paper_id,
-      name = "Result_Units"
+      name = "Partial_Result_Units"
     ),
 
   by = "Paper_id"
@@ -3820,5 +3880,85 @@ dplyr::mutate(
     is.na(Cost_Effectiveness_Value)
 
 )
+```
+
+```{r}
+evaluation_unit_uniqueness_tb <-
+
+  economic_evaluation_unit_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::summarise(
+
+    Extracted_Evaluation_Units =
+      dplyr::n(),
+
+    Unique_Evaluation_Units =
+
+      dplyr::n_distinct(
+
+        paste(
+          Final_Intervention,
+          Final_Comparator,
+          Outcome_Measure,
+          sep = "|"
+        )
+
+      ),
+
+    .groups = "drop"
+
+  )
+```
+
+
+
+### Validation
+
+```{r}
+pipeline_432_counts_tb <-
+
+  dplyr::bind_rows(
+
+    get_pipeline_row_counts(
+      tb_after_numbered_items,
+      stage_chr =
+        "numbered_items"
+    ),
+
+    get_pipeline_row_counts(
+      tb_after_trailing_text,
+      stage_chr =
+        "trailing_text"
+    ),
+
+    get_pipeline_row_counts(
+      tb_after_unnumbered_perspectives,
+      stage_chr =
+        "unnumbered_perspectives"
+    ),
+
+    get_pipeline_row_counts(
+      tb_after_ce_statistics,
+      stage_chr =
+        "ce_statistics"
+    ),
+
+    get_pipeline_row_counts(
+      tb_after_result_dimensions,
+      stage_chr =
+        "result_dimensions"
+    ),
+
+    get_pipeline_row_counts(
+      final_normalized_tb,
+      stage_chr =
+        "final"
+    )
+
+  )
 ```
 

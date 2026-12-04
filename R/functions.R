@@ -794,6 +794,18 @@ get_dimension_text <- function(
   
   dimension_chr,
   
+  detected_dimensions_chr,
+  
+  dimension_separator_patterns_chr = c(
+    
+    "\\s+and\\s+",
+    
+    "\\s*&\\s*",
+    
+    "\\s*;\\s*"
+    
+  ),
+  
   result_dimension_patterns_ls,
   
   result_status_patterns_ls = NULL
@@ -826,76 +838,37 @@ get_dimension_text <- function(
       text_chr
     )
   
+  is_multidimension_lgl <- FALSE
+  
   if (
     
-    !dimension_chr %in%
-    names(
-      result_dimension_patterns_ls
+    !is.na(
+      detected_dimensions_chr
     )
     
   ) {
     
-    return(
-      text_chr
-    )
+    detected_dimensions_vec <-
+      
+      stringr::str_split(
+        
+        detected_dimensions_chr,
+        
+        "\\s*;\\s*"
+        
+      )[[1]]
+    
+    is_multidimension_lgl <-
+      
+      length(
+        detected_dimensions_vec
+      ) > 1
     
   }
   
-  target_patterns_chr <-
-    
-    result_dimension_patterns_ls[[dimension_chr]]
-  
-  target_regex_chr <-
-    
-    paste(
-      target_patterns_chr,
-      collapse = "|"
-    )
-  
-  all_patterns_chr <-
-    
-    unique(
-      
-      unlist(
-        result_dimension_patterns_ls,
-        use.names = FALSE
-      )
-      
-    )
-  
-  all_regex_chr <-
-    
-    paste(
-      all_patterns_chr,
-      collapse = "|"
-    )
-  
-  detected_patterns_chr <-
-    
-    stringr::str_extract_all(
-      
-      stringr::str_to_lower(
-        text_chr
-      ),
-      
-      stringr::regex(
-        all_regex_chr,
-        ignore_case = TRUE
-      )
-      
-    )[[1]]
-  
-  detected_patterns_chr <-
-    
-    unique(
-      detected_patterns_chr
-    )
-  
   if (
     
-    length(
-      detected_patterns_chr
-    ) <= 1
+    !is_multidimension_lgl
     
   ) {
     
@@ -915,11 +888,18 @@ get_dimension_text <- function(
     
   }
   
+  separator_regex_chr <-
+    
+    paste(
+      dimension_separator_patterns_chr,
+      collapse = "|"
+    )
+  
   clauses_chr <-
     
     stringr::str_split(
       text_chr,
-      "\\s+(?:and|&)\\s+"
+      separator_regex_chr
     )[[1]]
   
   matching_clauses_chr <-
@@ -931,9 +911,10 @@ get_dimension_text <- function(
           clauses_chr
         ),
         
-        stringr::regex(
-          target_regex_chr,
-          ignore_case = TRUE
+        stringr::fixed(
+          stringr::str_to_lower(
+            dimension_chr
+          )
         )
         
       )
@@ -1014,6 +995,7 @@ get_dimension_text <- function(
     if (
       
       text_contains_status_lgl &&
+      
       !hit_contains_status_lgl
       
     ) {
@@ -1234,6 +1216,46 @@ get_entity_short_label <- function(
   # Fallback -------------------------------------------------------
   
   entity_label_chr
+  
+}
+get_evaluation_unit_coverage <- function(
+    economic_evaluation_unit_tb
+) {
+  
+  economic_evaluation_unit_tb %>%
+    
+    dplyr::group_by(
+      Paper_id
+    ) %>%
+    
+    dplyr::summarise(
+      
+      Extracted_Evaluation_Units =
+        dplyr::n(),
+      
+      Distinct_Interventions =
+        dplyr::n_distinct(
+          Final_Intervention
+        ),
+      
+      Distinct_Comparators =
+        dplyr::n_distinct(
+          Final_Comparator
+        ),
+      
+      Distinct_Outcomes =
+        dplyr::n_distinct(
+          Outcome_Measure
+        ),
+      
+      Distinct_Perspectives =
+        dplyr::n_distinct(
+          Perspective
+        ),
+      
+      .groups = "drop"
+      
+    )
   
 }
 get_intervention_category_components <- function(
@@ -2461,6 +2483,95 @@ get_perspective_blocks <- function(
   )
   
 }
+get_pipeline_row_counts <- function(
+    tb,
+    ids_chr = "432",
+    stage_chr
+) {
+  
+  tb %>%
+    
+    dplyr::filter(
+      Paper_id %in% ids_chr
+    ) %>%
+    
+    dplyr::summarise(
+      Rows = dplyr::n()
+    ) %>%
+    
+    dplyr::mutate(
+      Stage = stage_chr
+    ) %>%
+    
+    dplyr::select(
+      Stage,
+      Rows
+    )
+  
+}
+get_point_estimate <- function(
+    text_chr) {
+  
+  if (
+    is.na(text_chr)
+  ) {
+    
+    return(
+      NA_character_
+    )
+    
+  }
+  
+  text_chr <-
+    
+    stringr::str_squish(
+      text_chr
+    )
+  
+  text_chr <-
+    
+    stringr::str_remove(
+      
+      text_chr,
+      
+      stringr::regex(
+        "\\s*\\(95\\s*%?\\s*(CI|UI).*",
+        ignore_case = TRUE
+      )
+      
+    )
+  
+  text_chr <-
+    
+    stringr::str_remove(
+      
+      text_chr,
+      
+      stringr::regex(
+        "\\s*\\(dominant.*",
+        ignore_case = TRUE
+      )
+      
+    )
+  
+  text_chr <-
+    
+    stringr::str_remove(
+      
+      text_chr,
+      
+      stringr::regex(
+        "\\s*\\(dominated.*",
+        ignore_case = TRUE
+      )
+      
+    )
+  
+  stringr::str_squish(
+    text_chr
+  )
+  
+}
 get_prefix_text <- function(
     text_chr
 ) {
@@ -2628,6 +2739,9 @@ get_statistic_blocks <- function(
         Statistic_Type =
           NA_character_,
         
+        Statistic_Context =
+          NA_character_,
+        
         Statistic_Text =
           NA_character_
         
@@ -2721,8 +2835,10 @@ get_statistic_blocks <- function(
           Statistic_Type =
             NA_character_,
           
+          Statistic_Context =
+            NA_character_,
+          
           Statistic_Text =
-            
             stringr::str_squish(
               text_chr
             )
@@ -2808,24 +2924,26 @@ get_statistic_blocks <- function(
       tibble::tibble(
         
         Statistic_Type =
-          
-          matches_tb$
-          Statistic_Type[i],
+          matches_tb$Statistic_Type[i],
         
-        Statistic_Text =
-          
+        Statistic_Context =
           stringr::str_squish(
             
             substr(
-              
               text_chr,
-              
-              start_pos,
-              
-              end_pos
-              
+              matches_tb$start_int[i],
+              matches_tb$end_int[i]
             )
             
+          ),
+        
+        Statistic_Text =
+          stringr::str_squish(
+            substr(
+              text_chr,
+              start_pos,
+              end_pos
+            )
           )
         
       )
@@ -5266,6 +5384,61 @@ transform_to_expand_result_dimensions <- function(
     )
   
 }
+# transform_to_expand_secondary_statistic_blocks <- function(
+#     
+#   .data,
+#   
+#   statistic_context_col =
+#     "CE_Pre_Item_Text",
+#   
+#   secondary_context_col =
+#     "CE_Trailing_Text"
+#   
+# ) {
+#   
+#   statistic_context_col <-
+#     rlang::ensym(
+#       statistic_context_col
+#     )
+#   
+#   secondary_context_col <-
+#     rlang::ensym(
+#       secondary_context_col
+#     )
+#   
+#   primary_tb <-
+#     
+#     .data
+#   
+#   secondary_tb <-
+#     
+#     .data %>%
+#     
+#     dplyr::filter(
+#       
+#       !is.na(
+#         !!secondary_context_col
+#       )
+#       
+#     ) %>%
+#     
+#     dplyr::mutate(
+#       
+#       !!statistic_context_col :=
+#         
+#         !!secondary_context_col
+#       
+#     )
+#   
+#   dplyr::bind_rows(
+#     
+#     primary_tb,
+#     
+#     secondary_tb
+#     
+#   )
+#   
+# }
 transform_to_expand_study_perspectives <- function(
     .data,
     perspective_col = "Result_Perspective",
@@ -6462,12 +6635,32 @@ transform_to_extract_costs <- function(
   
 }
 transform_to_extract_dimension_text <- function(
-    .data,
-    source_col,
-    result_dimension_patterns_ls,
-    dimension_col = "Result_Dimension",
-    output_col = "Dimension_Specific_Text",
-    result_status_patterns_ls = NULL
+    
+  .data,
+  
+  source_col,
+  
+  result_dimension_patterns_ls,
+  
+  dimension_col = "Result_Dimension",
+  
+  detected_dimensions_col =
+    "Detected_Result_Dimensions",
+  
+  dimension_separator_patterns_chr = c(
+    
+    "\\s+and\\s+",
+    
+    "\\s*&\\s*",
+    
+    "\\s*;\\s*"
+    
+  ),
+  
+  output_col = "Dimension_Specific_Text",
+  
+  result_status_patterns_ls = NULL
+  
 ) {
   
   source_col <-
@@ -6478,6 +6671,11 @@ transform_to_extract_dimension_text <- function(
   dimension_col <-
     rlang::ensym(
       dimension_col
+    )
+  
+  detected_dimensions_col <-
+    rlang::ensym(
+      detected_dimensions_col
     )
   
   output_col <-
@@ -6496,20 +6694,28 @@ transform_to_extract_dimension_text <- function(
         get_dimension_text(
           
           statistic_text_chr =
-            
             as.character(
               !!source_col
             ),
           
           dimension_chr =
-            
             as.character(
               !!dimension_col
             ),
           
+          detected_dimensions_chr =
+            as.character(
+              !!detected_dimensions_col
+            ),
+          
+          dimension_separator_patterns_chr =
+            dimension_separator_patterns_chr,
+          
           result_dimension_patterns_ls =
             result_dimension_patterns_ls,
-          result_status_patterns_ls = result_status_patterns_ls
+          
+          result_status_patterns_ls =
+            result_status_patterns_ls
           
         )
       
@@ -6530,70 +6736,6 @@ transform_to_extract_point_estimate_text <- function(
   output_col <- rlang::sym(
     output_col
   )
-  
-  get_point_estimate <- function(
-    text_chr) {
-    
-    if (
-      is.na(text_chr)
-    ) {
-      
-      return(
-        NA_character_
-      )
-      
-    }
-    
-    text_chr <-
-      
-      stringr::str_squish(
-        text_chr
-      )
-    
-    text_chr <-
-      
-      stringr::str_remove(
-        
-        text_chr,
-        
-        stringr::regex(
-          "\\s*\\(95\\s*%?\\s*(CI|UI).*",
-          ignore_case = TRUE
-        )
-        
-      )
-    
-    text_chr <-
-      
-      stringr::str_remove(
-        
-        text_chr,
-        
-        stringr::regex(
-          "\\s*\\(dominant.*",
-          ignore_case = TRUE
-        )
-        
-      )
-    
-    text_chr <-
-      
-      stringr::str_remove(
-        
-        text_chr,
-        
-        stringr::regex(
-          "\\s*\\(dominated.*",
-          ignore_case = TRUE
-        )
-        
-      )
-    
-    stringr::str_squish(
-      text_chr
-    )
-    
-  }
   
   .data %>%
     
@@ -8136,6 +8278,37 @@ validate_logical_flags <- function(
     )
     
   }
+  
+}
+validate_paper_statistic_blocks <- function(
+    final_normalized_tb,
+    target_values_chr = c(
+      "QALY",
+      "MADRS"),
+    target_papers_chr = c("432")
+) {
+  
+  paper_tb <-
+    
+    final_normalized_tb %>%
+    
+    dplyr::filter(
+      Paper_id %in% target_papers_chr
+    )
+  
+  stopifnot(
+    
+    all(
+      
+      target_values_chr %in%
+        
+        unique(
+          paper_tb$Result_Dimension
+        )
+      
+    )
+    
+  )
   
 }
 validate_pattern_list <- function(
