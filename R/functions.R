@@ -55,6 +55,26 @@ add_prefix_text <- function(
   )
   
 }
+get_assembly_strategy <- function(
+    result_entity_grammar_chr
+) {
+  
+  dplyr::case_when(
+    
+    result_entity_grammar_chr ==
+      "Comparison" ~
+      "Comparison_Driven",
+    
+    result_entity_grammar_chr ==
+      "Intervention" ~
+      "Intervention_Driven",
+    
+    TRUE ~
+      "Metadata_Driven"
+    
+  )
+  
+}
 get_clean_cost_text <- function(
     text_chr,
     cost_terminator_patterns_chr
@@ -2600,6 +2620,29 @@ get_prefix_text <- function(
   
   stringr::str_squish(
     prefix_chr
+  )
+  
+}
+get_result_entity_grammar <- function(
+    final_result_text_chr
+) {
+  
+  dplyr::case_when(
+    
+    validate_has_explicit_comparison(
+      final_result_text_chr
+    ) ~
+      "Comparison",
+    
+    stringr::str_detect(
+      final_result_text_chr,
+      ":"
+    ) ~
+      "Intervention",
+    
+    TRUE ~
+      "None"
+    
   )
   
 }
@@ -8216,6 +8259,55 @@ update_to_normalized_list <- function(
   )
   
 }
+validate_assembly_strategy <- function(
+    comparison_result_candidate_tb
+) {
+  
+  expected_strategy_chr <-
+    
+    dplyr::case_when(
+      
+      comparison_result_candidate_tb$
+        Result_Entity_Grammar ==
+        "Comparison" ~
+        "Comparison_Driven",
+      
+      comparison_result_candidate_tb$
+        Result_Entity_Grammar ==
+        "Intervention" ~
+        "Intervention_Driven",
+      
+      TRUE ~
+        "Metadata_Driven"
+      
+    )
+  
+  stopifnot(
+    
+    all(
+      
+      comparison_result_candidate_tb$
+        Assembly_Strategy ==
+        expected_strategy_chr
+      
+    )
+    
+  )
+  
+}
+validate_has_explicit_comparison <- function(
+    text_chr,
+    comparison_pattern_chr = "\\b(vs|versus)\\b"
+) {
+  
+  stringr::str_detect(
+    stringr::str_to_lower(
+      text_chr
+    ),
+    comparison_pattern_chr
+  )
+  
+}
 validate_is_cost_ratio <- function(
     text_chr
 ) {
@@ -8380,6 +8472,30 @@ validate_pipeline_regression <- function(
         dplyr::pull(
           Final_Result_Status
         ) == "Dominant"
+      
+    )
+    
+  )
+  
+}
+validate_result_entity_grammar <- function(
+    comparison_result_candidate_tb
+) {
+  
+  allowed_values_chr <- c(
+    "Comparison",
+    "Intervention",
+    "None"
+  )
+  
+  stopifnot(
+    
+    all(
+      
+      comparison_result_candidate_tb$
+        Result_Entity_Grammar %in%
+        
+        allowed_values_chr
       
     )
     

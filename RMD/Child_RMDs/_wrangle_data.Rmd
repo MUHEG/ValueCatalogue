@@ -1771,10 +1771,74 @@ final_normalized_tb <-
 validate_paper_statistic_blocks(
   final_normalized_tb
 )
-
+validate_result_entity_grammar(
+  comparison_result_candidate_tb
+)
 # validate_pipeline_regression(
 #   final_normalized_tb
 # )
+```
+
+```{r}
+comparison_result_candidate_tb <-
+
+  final_normalized_tb %>%
+
+  dplyr::filter(
+    Statistic_Type == "ICER"
+  ) %>%
+
+  dplyr::mutate(
+
+    Comparison_Label =
+
+      stringr::str_remove(
+        Final_Result_Text,
+        ":.*$"
+      ),
+
+    Has_Explicit_Comparison =
+
+      validate_has_explicit_comparison(
+        Final_Result_Text
+      ),
+
+    Result_Entity_Grammar =
+
+      get_result_entity_grammar(
+        Final_Result_Text
+      )
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Assembly_Strategy =
+
+      dplyr::case_when(
+
+        Result_Entity_Grammar ==
+          "Comparison" ~
+          "Comparison_Driven",
+
+        Result_Entity_Grammar ==
+          "Intervention" ~
+          "Intervention_Driven",
+
+        TRUE ~
+          "Metadata_Driven"
+
+      )
+
+  )
+```
+
+
+```{r}
+comparison_result_tb <- comparison_result_candidate_tb %>%
+dplyr::filter(
+  Result_Entity_Grammar == "Comparison"
+)
 ```
 
 
@@ -3482,69 +3546,62 @@ dplyr::count(
 )
 ```
 
+
+
 ```{r}
-comparison_result_candidates_tb <-
+entity_grammar_summary_tb <-
 
-final_normalized_tb %>%
+  comparison_result_candidate_tb %>%
 
-dplyr::filter(
-  Statistic_Type == "ICER"
-) %>%
-
-dplyr::select(
-
-  Paper_id,
-
-  Final_Result_Text,
-
-  Result_Dimension,
-
-  Final_Result_Value
-
-)
+  dplyr::count(
+    Result_Entity_Grammar,
+    sort = TRUE
+  )
 ```
 
 ```{r}
-comparison_result_tb <-
+paper_entity_grammar_tb <-
 
-final_normalized_tb %>%
+  comparison_result_candidate_tb %>%
 
-dplyr::filter(
-  Statistic_Type == "ICER"
-) %>%
+  dplyr::distinct(
+    Paper_id,
+    Result_Entity_Grammar
+  ) %>%
 
-dplyr::mutate(
-
-  Comparison_Label =
-
-    stringr::str_remove(
-      Final_Result_Text,
-      ":.*$"
-    )
-
-) 
-
+  dplyr::count(
+    Result_Entity_Grammar
+  )
 ```
 
 ```{r}
-comparison_result_tb <-
+assembly_strategy_tb <-
 
-comparison_result_tb %>%
+  comparison_result_candidate_tb %>%
 
-dplyr::mutate(
+  dplyr::distinct(
+    Paper_id,
+    Result_Entity_Grammar
+  ) %>%
 
-  Comparison_Components =
+  dplyr::mutate(
 
-    purrr::map(
-      Comparison_Label,
-      get_comparison_components
-    )
+    Assembly_Strategy =
 
-) %>%
+      dplyr::case_when(
 
-tidyr::unnest_wider(
-  Comparison_Components
-)
+        Result_Entity_Grammar == "Comparison" ~
+          "Comparison_Driven",
+
+        Result_Entity_Grammar == "Intervention" ~
+          "Intervention_Driven",
+
+        TRUE ~
+          "Metadata_Driven"
+
+      )
+
+  )
 ```
 
 ```{r}
@@ -3565,32 +3622,6 @@ dplyr::mutate(
 
       TRUE ~
         "Requires_Metadata_Linkage"
-
-    )
-
-)
-```
-
-```{r}
-evaluation_unit_strategy_tb <-
-
-expansion_axes_tb %>%
-
-dplyr::transmute(
-
-  Paper_id,
-
-  Extracted_Comparisons,
-
-  Evaluation_Assembly_Strategy =
-
-    dplyr::case_when(
-
-      Extracted_Comparisons > 0 ~
-        "Comparison_Driven",
-
-      TRUE ~
-        "Metadata_Driven"
 
     )
 
@@ -3816,7 +3847,7 @@ economic_evaluation_unit_tb %>%
 
 dplyr::mutate(
 
-  Assembly_Strategy =
+  Evaluation_Assembly_Mode =
 
     dplyr::case_when(
 
@@ -3904,13 +3935,68 @@ evaluation_unit_uniqueness_tb <-
           Final_Intervention,
           Final_Comparator,
           Outcome_Measure,
+          Cost_Effectiveness_Status,
+          Cost_Effectiveness_Value,
           sep = "|"
         )
 
       ),
 
+    Duplicate_Units =
+
+      Extracted_Evaluation_Units -
+      Unique_Evaluation_Units,
+
     .groups = "drop"
 
+  ) %>%
+
+  dplyr::arrange(
+    dplyr::desc(
+      Duplicate_Units
+    )
+  )
+
+```
+
+```{r}
+evaluation_unit_duplication_tb <-
+
+  economic_evaluation_unit_tb %>%
+
+  dplyr::group_by(
+    Paper_id,
+    Final_Intervention,
+    Final_Comparator,
+    Outcome_Measure
+  ) %>%
+
+  dplyr::summarise(
+
+    Rows =
+      dplyr::n(),
+
+    Distinct_Perspectives =
+      dplyr::n_distinct(
+        Perspective
+      ),
+
+    Distinct_Horizons =
+      dplyr::n_distinct(
+        Time_Horizon
+      ),
+
+    Distinct_Statuses =
+      dplyr::n_distinct(
+        Cost_Effectiveness_Status
+      ),
+
+    .groups = "drop"
+
+  ) %>%
+
+  dplyr::filter(
+    Rows > 1
   )
 ```
 
