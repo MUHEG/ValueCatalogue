@@ -719,7 +719,13 @@ outcome_expanded_tb <-
       Outcome_Dimension,
 
     output_col =
-      "Outcome_Dimension_Text"
+      "Outcome_Dimension_Text",
+    
+    result_dimension_patterns_ls =
+      result_dimension_patterns_ls,
+    
+    result_status_patterns_ls =
+      result_status_patterns_ls
 
   )
 ```
@@ -1117,10 +1123,17 @@ processed_tb <- processed_tb %>%
       "Result_Dimension",
 
     output_col =
-      "Dimension_Text"
+      "Dimension_Text",
+    
+    result_dimension_patterns_ls =
+      result_dimension_patterns_ls,
+    
+    result_status_patterns_ls =
+      result_status_patterns_ls
 
   )
 ```
+
 
 ```{r}
 processed_tb <- processed_tb %>%
@@ -1155,6 +1168,7 @@ processed_tb <- processed_tb %>%
   transform_to_flag_complex_results(multi_dimension_patterns_chr = multi_dimension_patterns_chr,
     horizon_patterns_ls = horizon_patterns_ls)
 ```
+
 
 ```{r}
 validate_logical_flags(processed_tb$Needs_Horizon_Expansion,

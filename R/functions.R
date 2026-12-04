@@ -761,13 +761,51 @@ get_detected_dimensions <- function(
   )
   
 }
+get_dimension_clause <- function(
+    text_chr,
+    dimension_chr
+) {
+  
+  parts_chr <-
+    
+    stringr::str_split(
+      text_chr,
+      "\\s+(?:and|&)\\s+"
+    )[[1]]
+  
+  hit_chr <-
+    
+    parts_chr[
+      stringr::str_detect(
+        parts_chr,
+        dimension_chr
+      )
+    ]
+  
+  if (length(hit_chr))
+    hit_chr[1]
+  else
+    NA_character_
+  
+}
 get_dimension_text <- function(
-    statistic_text_chr,
-    dimension_chr) {
+    
+  statistic_text_chr,
+  
+  dimension_chr,
+  
+  result_dimension_patterns_ls,
+  
+  result_status_patterns_ls = NULL
+  
+) {
   
   if (
+    
     is.na(statistic_text_chr) ||
+    
     is.na(dimension_chr)
+    
   ) {
     
     return(
@@ -789,240 +827,249 @@ get_dimension_text <- function(
     )
   
   if (
-    dimension_chr == "QALY"
+    
+    !dimension_chr %in%
+    names(
+      result_dimension_patterns_ls
+    )
+    
   ) {
     
-    hit_chr <-
-      
-      stringr::str_extract(
-        
-        text_chr,
-        
-        "[^;&]*QALY[^;&]*"
-        
-      )
-    
-    if (
-      !is.na(hit_chr)
-    ) {
-      
-      return(
-        
-        add_prefix_text(
-          
-          extracted_chr =
-            
-            stringr::str_squish(
-              hit_chr
-            ),
-          
-          prefix_chr =
-            prefix_chr
-          
-        )
-        
-      )
-      
-    }
+    return(
+      text_chr
+    )
     
   }
+  
+  target_patterns_chr <-
+    
+    result_dimension_patterns_ls[[dimension_chr]]
+  
+  target_regex_chr <-
+    
+    paste(
+      target_patterns_chr,
+      collapse = "|"
+    )
+  
+  all_patterns_chr <-
+    
+    unique(
+      
+      unlist(
+        result_dimension_patterns_ls,
+        use.names = FALSE
+      )
+      
+    )
+  
+  all_regex_chr <-
+    
+    paste(
+      all_patterns_chr,
+      collapse = "|"
+    )
+  
+  detected_patterns_chr <-
+    
+    stringr::str_extract_all(
+      
+      stringr::str_to_lower(
+        text_chr
+      ),
+      
+      stringr::regex(
+        all_regex_chr,
+        ignore_case = TRUE
+      )
+      
+    )[[1]]
+  
+  detected_patterns_chr <-
+    
+    unique(
+      detected_patterns_chr
+    )
   
   if (
-    dimension_chr == "DALY"
+    
+    length(
+      detected_patterns_chr
+    ) <= 1
+    
   ) {
     
-    hit_chr <-
+    return(
       
-      stringr::str_extract(
+      add_prefix_text(
         
-        text_chr,
+        extracted_chr =
+          text_chr,
         
-        "[^;&]*DALY[^;&]*"
+        prefix_chr =
+          prefix_chr
         
       )
-    
-    if (
-      !is.na(hit_chr)
-    ) {
       
-      return(
+    )
+    
+  }
+  
+  clauses_chr <-
+    
+    stringr::str_split(
+      text_chr,
+      "\\s+(?:and|&)\\s+"
+    )[[1]]
+  
+  matching_clauses_chr <-
+    
+    clauses_chr[
+      stringr::str_detect(
         
-        add_prefix_text(
-          
-          extracted_chr =
-            
-            stringr::str_squish(
-              hit_chr
-            ),
-          
-          prefix_chr =
-            prefix_chr
-          
+        stringr::str_to_lower(
+          clauses_chr
+        ),
+        
+        stringr::regex(
+          target_regex_chr,
+          ignore_case = TRUE
         )
         
       )
-      
-    }
-    
-  }
+    ]
   
   if (
-    dimension_chr == "PSP"
+    
+    length(
+      matching_clauses_chr
+    ) == 0
+    
   ) {
     
-    hit_chr <-
-      
-      stringr::str_extract(
-        
-        text_chr,
-        
-        "[^;&]*PSP[^;&]*"
-        
-      )
-    
-    if (
-      !is.na(hit_chr)
-    ) {
-      
-      return(
-        
-        add_prefix_text(
-          
-          extracted_chr =
-            
-            stringr::str_squish(
-              hit_chr
-            ),
-          
-          prefix_chr =
-            prefix_chr
-          
-        )
-        
-      )
-      
-    }
+    return(
+      text_chr
+    )
     
   }
+  
+  hit_chr <-
+    
+    stringr::str_squish(
+      matching_clauses_chr[[1]]
+    )
   
   if (
-    dimension_chr == "RELAPSE"
+    
+    !is.null(
+      result_status_patterns_ls
+    )
+    
   ) {
     
-    hit_chr <-
+    status_patterns_chr <-
       
-      stringr::str_extract(
+      unique(
+        
+        unlist(
+          result_status_patterns_ls,
+          use.names = FALSE
+        )
+        
+      )
+    
+    status_regex_chr <-
+      
+      paste(
+        status_patterns_chr,
+        collapse = "|"
+      )
+    
+    text_contains_status_lgl <-
+      
+      stringr::str_detect(
         
         text_chr,
         
-        "[^;&]*relapse[^;&]*"
+        stringr::regex(
+          status_regex_chr,
+          ignore_case = TRUE
+        )
+        
+      )
+    
+    hit_contains_status_lgl <-
+      
+      stringr::str_detect(
+        
+        hit_chr,
+        
+        stringr::regex(
+          status_regex_chr,
+          ignore_case = TRUE
+        )
         
       )
     
     if (
-      !is.na(hit_chr)
+      
+      text_contains_status_lgl &&
+      !hit_contains_status_lgl
+      
     ) {
       
-      return(
+      status_text_chr <-
         
-        add_prefix_text(
+        stringr::str_extract(
           
-          extracted_chr =
+          text_chr,
+          
+          stringr::regex(
             
-            stringr::str_squish(
-              hit_chr
+            paste0(
+              "(",
+              status_regex_chr,
+              ").*$"
             ),
-          
-          prefix_chr =
-            prefix_chr
+            
+            ignore_case = TRUE
+            
+          )
           
         )
+      
+      if (
         
-      )
+        !is.na(
+          status_text_chr
+        )
+        
+      ) {
+        
+        hit_chr <-
+          
+          paste(
+            hit_chr,
+            status_text_chr
+          ) %>%
+          
+          stringr::str_squish()
+        
+      }
       
     }
     
   }
   
-  if (
-    dimension_chr == "MDE_DAY"
-  ) {
+  add_prefix_text(
     
-    hit_chr <-
-      
-      stringr::str_extract(
-        
-        text_chr,
-        
-        "[^;&]*MDE day[^;&]*"
-        
-      )
+    extracted_chr =
+      hit_chr,
     
-    if (
-      !is.na(hit_chr)
-    ) {
-      
-      return(
-        
-        add_prefix_text(
-          
-          extracted_chr =
-            
-            stringr::str_squish(
-              hit_chr
-            ),
-          
-          prefix_chr =
-            prefix_chr
-          
-        )
-        
-      )
-      
-    }
+    prefix_chr =
+      prefix_chr
     
-  }
-  
-  if (
-    dimension_chr == "K10"
-  ) {
-    
-    hit_chr <-
-      
-      stringr::str_extract(
-        
-        text_chr,
-        
-        "[^;&]*K10[^;&]*"
-        
-      )
-    
-    if (
-      !is.na(hit_chr)
-    ) {
-      
-      return(
-        
-        add_prefix_text(
-          
-          extracted_chr =
-            
-            stringr::str_squish(
-              hit_chr
-            ),
-          
-          prefix_chr =
-            prefix_chr
-          
-        )
-        
-      )
-      
-    }
-    
-  }
-  
-  text_chr
+  )
   
 }
 get_entity_short_label <- function(
@@ -6417,8 +6464,10 @@ transform_to_extract_costs <- function(
 transform_to_extract_dimension_text <- function(
     .data,
     source_col,
+    result_dimension_patterns_ls,
     dimension_col = "Result_Dimension",
-    output_col = "Dimension_Specific_Text"
+    output_col = "Dimension_Specific_Text",
+    result_status_patterns_ls = NULL
 ) {
   
   source_col <-
@@ -6456,7 +6505,11 @@ transform_to_extract_dimension_text <- function(
             
             as.character(
               !!dimension_col
-            )
+            ),
+          
+          result_dimension_patterns_ls =
+            result_dimension_patterns_ls,
+          result_status_patterns_ls = result_status_patterns_ls
           
         )
       
