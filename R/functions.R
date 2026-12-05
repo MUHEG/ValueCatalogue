@@ -8372,6 +8372,26 @@ validate_logical_flags <- function(
   }
   
 }
+validate_no_self_loop_comparisons <- function(
+    comparison_network_enriched_tb
+) {
+  
+  stopifnot(
+    
+    nrow(
+      
+      comparison_network_enriched_tb %>%
+        
+        dplyr::filter(
+          Final_Intervention ==
+            Final_Comparator
+        )
+      
+    ) == 0
+    
+  )
+  
+}
 validate_paper_statistic_blocks <- function(
     final_normalized_tb,
     target_values_chr = c(

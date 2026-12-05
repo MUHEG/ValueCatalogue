@@ -1767,17 +1767,7 @@ final_normalized_tb <-
 ```
 
 
-```{r}
-validate_paper_statistic_blocks(
-  final_normalized_tb
-)
-validate_result_entity_grammar(
-  comparison_result_candidate_tb
-)
-# validate_pipeline_regression(
-#   final_normalized_tb
-# )
-```
+
 
 ```{r}
 comparison_result_candidate_tb <-
@@ -1839,6 +1829,18 @@ comparison_result_tb <- comparison_result_candidate_tb %>%
 dplyr::filter(
   Result_Entity_Grammar == "Comparison"
 )
+```
+
+```{r}
+validate_paper_statistic_blocks(
+  final_normalized_tb
+)
+validate_result_entity_grammar(
+  comparison_result_candidate_tb
+)
+# validate_pipeline_regression(
+#   final_normalized_tb
+# )
 ```
 
 
@@ -3604,29 +3606,6 @@ assembly_strategy_tb <-
   )
 ```
 
-```{r}
-economic_case_tb <-
-
-comparison_result_tb %>%
-
-dplyr::mutate(
-
-  Linkage_Status =
-
-    dplyr::case_when(
-
-      !is.na(
-        Comparison_Comparator_Label
-      ) ~
-        "Explicit_Comparison",
-
-      TRUE ~
-        "Requires_Metadata_Linkage"
-
-    )
-
-)
-```
 
 ```{r}
 evaluation_unit_inputs_tb <-
@@ -3700,33 +3679,33 @@ dplyr::transmute(
 ```{r}
 comparison_link_tb <-
 
-comparison_result_tb %>%
+  comparison_unit_tb %>%
 
-dplyr::transmute(
+  dplyr::transmute(
 
-  Paper_id,
+    Paper_id,
 
-  Final_Result_Text,
+    Final_Result_Text,
 
-  Comparison_Intervention_Label,
+    Comparison_Intervention_Label,
 
-  Comparison_Comparator_Label,
+    Comparison_Comparator_Label,
 
-  Linkage_Status =
+    Linkage_Status =
 
-    dplyr::case_when(
+      dplyr::case_when(
 
-      !is.na(
-        Comparison_Comparator_Label
-      ) ~
-        "Explicit_Comparison",
+        !is.na(
+          Comparison_Comparator_Label
+        ) ~
+          "Explicit_Comparison",
 
-      TRUE ~
-        "Requires_Metadata_Linkage"
+        TRUE ~
+          "Requires_Metadata_Linkage"
 
-    )
+      )
 
-)
+  )
 ```
 
 
@@ -3877,7 +3856,7 @@ economic_evaluation_unit_tb %>%
 
 dplyr::filter(
 
-  Assembly_Strategy %in%
+  Evaluation_Assembly_Mode %in%
 
     c(
       "Explicit_Comparison",
@@ -4000,6 +3979,426 @@ evaluation_unit_duplication_tb <-
   )
 ```
 
+```{r}
+economic_evaluation_unit_deduplicated_tb <-
+
+  economic_evaluation_unit_tb %>%
+
+  dplyr::distinct(
+
+    Paper_id,
+
+    Final_Intervention,
+
+    Final_Comparator,
+
+    Outcome_Measure,
+
+    Cost_Effectiveness_Status,
+
+    Cost_Effectiveness_Value,
+
+    .keep_all = TRUE
+
+  )
+```
+
+```{r}
+economic_evaluation_unit_deduplicated_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::mutate(
+
+    Comparison_Provenance =
+
+      "Reported"
+
+  )
+```
+
+
+
+```{r}
+evaluation_unit_profile_tb <- economic_evaluation_unit_deduplicated_tb %>%
+
+dplyr::group_by(
+  Paper_id
+) %>%
+
+dplyr::summarise(
+
+  Evaluation_Units =
+    dplyr::n(),
+
+  Distinct_Comparisons =
+    dplyr::n_distinct(
+      paste(
+        Final_Intervention,
+        Final_Comparator,
+        sep = " | "
+      )
+    ),
+
+  Distinct_Outcomes =
+    dplyr::n_distinct(
+      Outcome_Measure
+    ),
+
+  Distinct_Perspectives =
+    dplyr::n_distinct(
+      Perspective
+    ),
+
+  Distinct_Horizons =
+    dplyr::n_distinct(
+      Time_Horizon
+    ),
+
+  .groups = "drop"
+
+)
+```
+
+```{r}
+evaluation_unit_density_tb <-
+
+  evaluation_unit_profile_tb %>%
+
+  dplyr::left_join(
+
+    expansion_axes_tb %>%
+
+      dplyr::select(
+        Paper_id,
+        Theoretical_Units
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Structural_Density =
+
+      Evaluation_Units /
+      pmax(
+        Theoretical_Units,
+        1
+      )
+
+  )
+```
+
+```{r}
+comparison_adjusted_density_tb <-
+
+  evaluation_unit_profile_tb %>%
+
+  dplyr::mutate(
+
+    Comparison_Adjusted_Theoretical_Units =
+
+      pmax(
+        Distinct_Comparisons,
+        1L
+      ) *
+
+      pmax(
+        Distinct_Outcomes,
+        1L
+      ) *
+
+      pmax(
+        Distinct_Perspectives,
+        1L
+      ) *
+
+      pmax(
+        Distinct_Horizons,
+        1L
+      ),
+
+    Comparison_Density =
+
+      Evaluation_Units /
+
+      Comparison_Adjusted_Theoretical_Units
+
+  )
+```
+
+```{r}
+paper_grammar_tb <-
+
+  comparison_result_candidate_tb %>%
+
+  dplyr::distinct(
+    Paper_id,
+    Result_Entity_Grammar
+  )
+
+
+```
+
+```{r}
+paper_grammar_profile_tb <-
+
+  comparison_result_candidate_tb %>%
+
+  dplyr::distinct(
+    Paper_id,
+    Result_Entity_Grammar
+  ) %>%
+
+  dplyr::count(
+    Paper_id,
+    name = "Grammar_Count"
+  ) %>%
+
+  dplyr::arrange(
+    dplyr::desc(
+      Grammar_Count
+    )
+  )
+```
+
+```{r}
+comparison_provenance_tb <-
+
+ economic_evaluation_unit_deduplicated_tb %>%
+
+ dplyr::filter(
+
+ !is.na(Final_Comparator)
+
+ ) %>%
+
+ dplyr::mutate(
+
+ Comparison_Provenance =
+
+ "Reported"
+
+ ) %>%
+
+ dplyr::distinct(
+
+ Paper_id,
+
+ Final_Intervention,
+
+ Final_Comparator,
+
+ Outcome_Measure,
+
+ Perspective,
+
+ Time_Horizon,
+
+ Comparison_Provenance
+
+ )
+```
+
+```{r}
+comparison_direction_tb <-
+
+  comparison_provenance_tb %>%
+
+  dplyr::transmute(
+
+    Paper_id,
+
+    Direction =
+
+      paste(
+        Final_Intervention,
+        "->",
+        Final_Comparator
+      )
+
+  )
+```
+
+```{r}
+comparison_network_tb <-
+
+ comparison_provenance_tb %>%
+
+ dplyr::distinct(
+
+ Paper_id,
+
+ Final_Intervention,
+
+ Final_Comparator,
+
+ Outcome_Measure,
+
+ Perspective,
+
+ Time_Horizon
+
+ )
+```
+
+```{r}
+inverse_comparison_candidate_tb <-
+
+  comparison_network_tb %>%
+
+  dplyr::mutate(
+
+    Reverse_Key =
+
+      paste(
+        Final_Comparator,
+        Final_Intervention,
+        sep = " -> "
+      )
+
+  ) %>%
+
+  dplyr::left_join(
+
+    comparison_network_tb %>%
+
+      dplyr::transmute(
+
+        Paper_id,
+
+        Reverse_Key =
+
+          paste(
+            Final_Intervention,
+            Final_Comparator,
+            sep = " -> "
+          ),
+
+        Inverse_Exists = TRUE
+
+      ),
+
+    by = c(
+      "Paper_id",
+      "Reverse_Key"
+    )
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Inverse_Exists =
+
+      tidyr::replace_na(
+        Inverse_Exists,
+        FALSE
+      )
+
+  )
+```
+
+```{r}
+inverse_comparison_tb <-
+
+  comparison_provenance_tb %>%
+
+  dplyr::mutate(
+
+    Original_Intervention =
+      Final_Intervention,
+
+    Original_Comparator =
+      Final_Comparator
+
+  ) %>%
+
+  dplyr::transmute(
+
+    Paper_id,
+
+    Final_Intervention =
+      Original_Comparator,
+
+    Final_Comparator =
+      Original_Intervention,
+
+    Outcome_Measure,
+
+    Perspective,
+
+    Time_Horizon,
+
+    Comparison_Provenance =
+      "Inverse_Derived"
+
+  )
+```
+
+
+```{r}
+comparison_network_enriched_tb <-
+
+  dplyr::bind_rows(
+
+    comparison_provenance_tb,
+
+    inverse_comparison_tb
+
+  )
+```
+
+```{r}
+comparison_network_profile_tb <-
+
+  comparison_network_enriched_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::summarise(
+
+    Total_Edges =
+      dplyr::n(),
+
+    Reported_Edges =
+
+      sum(
+        Comparison_Provenance ==
+          "Reported"
+      ),
+
+    Derived_Edges =
+
+      sum(
+        Comparison_Provenance ==
+          "Inverse_Derived"
+      ),
+
+    Distinct_Nodes =
+
+      dplyr::n_distinct(
+
+        c(
+          Final_Intervention,
+          Final_Comparator
+        )
+
+      ),
+
+    .groups = "drop"
+
+  ) %>%
+
+  dplyr::arrange(
+    dplyr::desc(
+      Total_Edges
+    )
+  )
+```
 
 
 ### Validation
@@ -4048,3 +4447,34 @@ pipeline_432_counts_tb <-
   )
 ```
 
+### Development notes
+
+Result Entity Grammar
+Plain Text
+Comparison
+Intervention
+None
+Assembly Strategy
+Plain Text
+Comparison_Driven
+Intervention_Driven
+Metadata_Driven
+Evaluation Unit Definition
+
+A unique evaluation unit is currently defined by:
+
+Paper_id
+Final_Intervention
+Final_Comparator
+Outcome_Measure
+Cost_Effectiveness_Status
+Cost_Effectiveness_Value
+
+Deduplication Rule
+
+
+Repeated reporting rows are retained in
+economic_evaluation_unit_tb
+
+Unique analytic units are retained in
+economic_evaluation_unit_deduplicated_tb
