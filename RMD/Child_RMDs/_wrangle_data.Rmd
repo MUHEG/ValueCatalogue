@@ -3738,10 +3738,17 @@ dplyr::summarise(
 
   Metadata_Interventions =
 
-    paste(
-      Intervention_Text,
-      collapse = " | "
-    ),
+paste(
+
+  sort(
+    unique(
+      Intervention_Text
+    )
+  ),
+
+  collapse = " | "
+
+),
 
   .groups = "drop"
 
@@ -4395,11 +4402,62 @@ comparison_network_profile_tb <-
 
   dplyr::arrange(
     dplyr::desc(
-      Total_Edges
+      Distinct_Nodes
     )
   )
 ```
 
+```{r}
+comparison_graph_density_tb <-
+
+  comparison_network_profile_tb %>%
+
+  dplyr::mutate(
+
+    Possible_Directed_Edges =
+
+      Distinct_Nodes *
+
+      pmax(
+        Distinct_Nodes - 1,
+        0
+      ),
+
+    Graph_Density =
+
+      Total_Edges /
+
+      pmax(
+        Possible_Directed_Edges,
+        1
+      )
+
+  )
+```
+
+
+```{r}
+comparison_node_tb <-
+
+  comparison_network_enriched_tb %>%
+
+  tidyr::pivot_longer(
+
+    cols = c(
+      Final_Intervention,
+      Final_Comparator
+    ),
+
+    values_to =
+      "Node"
+
+  ) %>%
+
+  dplyr::count(
+    Node,
+    sort = TRUE
+  )
+```
 
 ### Validation
 
@@ -4446,6 +4504,370 @@ pipeline_432_counts_tb <-
 
   )
 ```
+
+```{r}
+inversion_semantics_tb <- tibble::tribble(
+
+  ~Statistic_Type,
+  ~Reported_Status,
+  ~Inverse_Status,
+  ~Inversion_Type,
+
+  "ICER",
+  "Dominant",
+  "Dominated",
+  "Status_Flip",
+
+  "ICER",
+  "Dominated",
+  "Dominant",
+  "Status_Flip",
+
+  "ICER",
+  "Numeric",
+  NA_character_,
+  "Not_Yet_Defined",
+
+  "INMB",
+  "Numeric",
+  NA_character_,
+  "Sign_Flip_Candidate",
+
+  "NMB",
+  "Numeric",
+  NA_character_,
+  "Sign_Flip_Candidate",
+
+  "ROI",
+  "Numeric",
+  NA_character_,
+  "Requires_Review"
+
+)
+```
+
+```{r}
+economic_consistency_inventory_tb <-
+
+  dplyr::full_join(
+
+    cost_final_tb %>%
+
+      dplyr::distinct(
+        Paper_id
+      ) %>%
+
+      dplyr::mutate(
+        Has_Cost = TRUE
+      ),
+
+    outcome_final_tb %>%
+
+      dplyr::distinct(
+        Paper_id
+      ) %>%
+
+      dplyr::mutate(
+        Has_Outcome = TRUE
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::full_join(
+
+    icer_tb %>%
+
+      dplyr::distinct(
+        Paper_id
+      ) %>%
+
+      dplyr::mutate(
+        Has_ICER = TRUE
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    dplyr::across(
+
+      c(
+        Has_Cost,
+        Has_Outcome,
+        Has_ICER
+      ),
+
+      ~ tidyr::replace_na(
+        .x,
+        FALSE
+      )
+
+    ),
+
+    Has_Full_Economic_Tuple =
+
+      Has_Cost &
+      Has_Outcome &
+      Has_ICER
+
+  )
+```
+
+```{r}
+economic_tuple_profile_tb <-
+
+  cost_final_tb %>%
+
+  dplyr::count(
+    Paper_id,
+    name = "Cost_Observations"
+  ) %>%
+
+  dplyr::full_join(
+
+    outcome_final_tb %>%
+
+      dplyr::count(
+        Paper_id,
+        name = "Outcome_Observations"
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::full_join(
+
+    icer_tb %>%
+
+      dplyr::count(
+        Paper_id,
+        name = "ICER_Observations"
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    dplyr::across(
+
+      c(
+        Cost_Observations,
+        Outcome_Observations,
+        ICER_Observations
+      ),
+
+      ~ tidyr::replace_na(
+        .x,
+        0L
+      )
+
+    ),
+
+    Potential_Tuples =
+
+      Cost_Observations *
+
+      Outcome_Observations *
+
+      ICER_Observations
+
+  ) %>%
+
+  dplyr::arrange(
+    Potential_Tuples
+  )
+```
+
+```{r}
+economic_audit_candidate_tb <-
+
+  economic_tuple_profile_tb %>%
+
+  dplyr::filter(
+    Potential_Tuples == 1
+  )
+```
+
+```{r}
+economic_audit_tb <-
+
+  validation_tb %>%
+
+  dplyr::filter(
+    Paper_id %in%
+      economic_audit_candidate_tb$Paper_id
+  ) %>%
+
+  dplyr::distinct()
+
+```
+
+```{r}
+economic_consistency_tb <-
+
+  economic_audit_tb %>%
+
+  dplyr::mutate(
+
+    Expected_Status =
+
+      dplyr::case_when(
+
+        Cost_Value < 0 &
+        Outcome_Value > 0 ~
+          "Dominant",
+
+        Cost_Value > 0 &
+        Outcome_Value < 0 ~
+          "Dominated",
+
+        TRUE ~
+          "Numeric"
+
+      ),
+
+    Status_Match =
+
+      Final_Result_Status ==
+      Expected_Status
+
+  )
+```
+
+```{r}
+cost_direction_audit_tb <-
+
+  cost_tb %>%
+
+  dplyr::mutate(
+
+    Cost_Direction =
+
+      dplyr::case_when(
+
+        stringr::str_detect(
+          stringr::str_to_lower(Cost_Text),
+          "lower|saving|saved|less"
+        ) ~ "Negative",
+
+        stringr::str_detect(
+          stringr::str_to_lower(Cost_Text),
+          "higher|increase|more"
+        ) ~ "Positive",
+
+        TRUE ~ "Explicit_Sign"
+
+      )
+
+  )
+```
+
+```{r}
+cost_direction_audit_tb <-
+
+  cost_direction_audit_tb %>%
+
+  dplyr::mutate(
+
+    Cost_Value_Adjusted =
+
+      dplyr::case_when(
+
+        Cost_Direction == "Negative" ~
+          -abs(Cost_Value),
+
+        Cost_Direction == "Positive" ~
+          abs(Cost_Value),
+
+        TRUE ~
+          Cost_Value
+
+      )
+
+  )
+```
+
+```{r}
+economic_audit_adjusted_tb <-
+
+  economic_audit_tb %>%
+
+  dplyr::left_join(
+
+    cost_direction_audit_tb %>%
+
+      dplyr::select(
+
+        Paper_id,
+
+        Cost_Value,
+
+        Cost_Value_Adjusted
+
+      ),
+
+    by = c(
+      "Paper_id",
+      "Cost_Value"
+    )
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Cost_Value_Validated =
+
+      dplyr::coalesce(
+
+        Cost_Value_Adjusted,
+
+        Cost_Value
+
+      )
+
+  )
+```
+
+```{r}
+economic_consistency_adjusted_tb <-
+
+  economic_audit_adjusted_tb %>%
+
+  dplyr::mutate(
+
+    Expected_Status =
+
+      dplyr::case_when(
+
+        Cost_Value_Validated < 0 &
+        Outcome_Value > 0 ~
+          "Dominant",
+
+        Cost_Value_Validated > 0 &
+        Outcome_Value < 0 ~
+          "Dominated",
+
+        TRUE ~
+          "Numeric"
+
+      ),
+
+    Status_Match =
+
+      Final_Result_Status ==
+      Expected_Status
+
+  )
+```
+
+
 
 ### Development notes
 
