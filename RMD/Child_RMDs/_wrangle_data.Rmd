@@ -4750,21 +4750,21 @@ cost_direction_audit_tb <-
 
     Cost_Direction =
 
-      dplyr::case_when(
+  dplyr::case_when(
 
-        stringr::str_detect(
-          stringr::str_to_lower(Cost_Text),
-          "lower|saving|saved|less"
-        ) ~ "Negative",
+    stringr::str_detect(
+      stringr::str_to_lower(Cost_Text),
+      "cost savings|cost-saving|cost saving|saving|savings|saved|lower|less costly|less"
+    ) ~ "Negative",
 
-        stringr::str_detect(
-          stringr::str_to_lower(Cost_Text),
-          "higher|increase|more"
-        ) ~ "Positive",
+    stringr::str_detect(
+      stringr::str_to_lower(Cost_Text),
+      "higher|more costly|more expensive|increase|increased"
+    ) ~ "Positive",
 
-        TRUE ~ "Explicit_Sign"
+    TRUE ~ "Explicit_Sign"
 
-      )
+  )
 
   )
 ```
@@ -4867,6 +4867,661 @@ economic_consistency_adjusted_tb <-
   )
 ```
 
+```{r}
+economic_consistency_mismatch_tb <-
+
+  economic_consistency_adjusted_tb %>%
+
+  dplyr::filter(
+    !Status_Match
+  ) %>%
+
+  dplyr::transmute(
+
+    Paper_id,
+
+    Observed_Status =
+      Final_Result_Status,
+
+    Expected_Status,
+
+    Validation_Policy =
+      "Point_Estimate_Policy",
+
+    Mismatch_Type =
+
+      dplyr::case_when(
+
+        Paper_id == "491" ~
+          "Policy_Disagreement",
+
+        TRUE ~
+          "Requires_Review"
+
+      ),
+
+    Reviewer_Interpretation =
+
+      "Dominant",
+
+    Policy_Interpretation =
+
+      Expected_Status
+
+  )
+```
+
+```{r}
+economic_consistency_summary_tb <-
+
+  economic_consistency_adjusted_tb %>%
+
+  dplyr::summarise(
+
+    Audited_Papers =
+      dplyr::n(),
+
+    Consistent_Papers =
+
+      sum(
+        Status_Match
+      ),
+
+    Inconsistent_Papers =
+
+      sum(
+        !Status_Match
+      ),
+
+    Consistency_Rate =
+
+      Consistent_Papers /
+      Audited_Papers
+
+  )
+
+```
+
+
+
+```{r}
+economic_consistency_resolution_tb <-
+
+  tibble::tribble(
+
+    ~Paper_id,
+    ~Resolution_Type,
+    ~Resolution_Detail,
+
+    "461",
+    "Extraction_Semantics",
+    "Cost sign encoded as 'lower'",
+
+    "660",
+    "Extraction_Semantics",
+    "Cost savings context lost during extraction",
+
+    "491",
+    "Policy_Disagreement",
+    "Reviewer dominance classification differs from Point_Estimate_Policy"
+
+  )
+```
+
+
+
+```{r}
+economic_validation_summary_tb <-
+
+  tibble::tribble(
+
+    ~Metric,
+    ~Value,
+
+    "Audited_Papers",
+    10,
+
+    "Consistent",
+    7,
+
+    "Extraction_Semantics",
+    2,
+
+    "Policy_Disagreement",
+    1
+
+  )
+```
+
+
+```{r}
+economic_audit_tier2_tb <-
+
+  economic_tuple_profile_tb %>%
+
+  dplyr::filter(
+
+    Potential_Tuples > 1,
+
+    Potential_Tuples <= 4
+
+  ) %>%
+
+  dplyr::arrange(
+    Potential_Tuples
+  )
+```
+
+```{r}
+economic_audit_tier2_detail_tb <-
+
+  validation_tb %>%
+
+  dplyr::filter(
+    Paper_id %in%
+      economic_audit_tier2_tb$Paper_id
+  )
+```
+
+```{r}
+economic_classification_stability_tb <-
+
+  economic_audit_tier2_detail_tb %>%
+
+  dplyr::mutate(
+
+    Expected_Class =
+
+      make_expected_class(
+
+        Cost_Value,
+
+        Outcome_Value
+
+      )
+
+  ) %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::summarise(
+
+    Potential_Tuples =
+      dplyr::n(),
+
+    Distinct_Expected_Classes =
+
+      dplyr::n_distinct(
+        Expected_Class
+      ),
+
+    Expected_Class_Set =
+
+      paste(
+
+        sort(
+          unique(
+            Expected_Class
+          )
+        ),
+
+        collapse = "; "
+
+      ),
+
+    Observed_Class_Set =
+
+      paste(
+
+        sort(
+          unique(
+            Final_Result_Status
+          )
+        ),
+
+        collapse = "; "
+
+      ),
+
+    Classification_Stable =
+
+      Distinct_Expected_Classes == 1,
+
+    Policy_Disagreement =
+
+      Classification_Stable &
+
+      (
+        Expected_Class_Set !=
+          Observed_Class_Set
+      ),
+
+    .groups = "drop"
+
+  ) %>%
+
+  dplyr::arrange(
+    Paper_id
+  )
+```
+
+
+```{r}
+economic_consistency_assessment_tb <-
+
+  tibble::tribble(
+
+    ~Paper_id,
+    ~Consistency_Assessment,
+    ~Notes,
+
+    "433",
+    "Consistent",
+    "Point-estimate classification agrees with reported result",
+
+    "437",
+    "Consistent",
+    "Point-estimate classification agrees with reported result",
+
+    "444",
+    "Consistent",
+    "Point-estimate classification agrees with reported result",
+
+    "446",
+    "Consistent",
+    "Point-estimate classification agrees with reported result",
+
+    "461",
+    "Extraction_Semantics",
+    "Incremental cost reported as '$81 lower'; sign lost during extraction",
+
+    "495",
+    "Consistent",
+    "Point-estimate classification agrees with reported result",
+
+    "497",
+    "Consistent",
+    "Point-estimate classification agrees with reported result",
+
+    "554",
+    "Consistent",
+    "Point-estimate classification agrees with reported result",
+
+    "636",
+    "Consistent",
+    "Point-estimate classification agrees with reported result",
+
+    "660",
+    "Extraction_Semantics",
+    "Cost savings context removed during Cost_Text extraction",
+
+    "439",
+    "Consistent",
+    "Stable classification despite multiple ICER observations",
+
+    "467",
+    "Consistent",
+    "All plausible tuples imply Numeric classification",
+
+    "469",
+    "Consistent",
+    "Representational duplication only",
+
+    "486",
+    "Comparison_Linkage_Artefact",
+    "Multiple comparisons sharing a paper-level outcome extraction",
+
+    "491",
+    "Policy_Disagreement",
+    "Dominant classification disagrees with Point_Estimate_Policy",
+
+    "504",
+    "Consistent",
+    "All plausible tuples imply Numeric classification",
+
+    "597",
+    "Consistent",
+    "All plausible tuples imply Dominant classification"
+
+  )
+```
+
+
+```{r}
+intervention_resolution_profile_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::summarise(
+
+    Evaluation_Assembly_Mode =
+      dplyr::first(
+        Evaluation_Assembly_Mode
+      ),
+
+    Intervention_Count =
+
+      stringr::str_count(
+        dplyr::first(
+          Metadata_Interventions
+        ),
+        "\\|"
+      ) + 1,
+
+    Evaluation_Units =
+      dplyr::n(),
+
+    Distinct_Statuses =
+
+      dplyr::n_distinct(
+        Cost_Effectiveness_Status
+      ),
+
+    Distinct_Values =
+
+      dplyr::n_distinct(
+        Cost_Effectiveness_Value,
+        na.rm = TRUE
+      ),
+
+    .groups = "drop"
+
+  ) %>%
+
+  dplyr::arrange(
+    dplyr::desc(
+      Intervention_Count
+    )
+  )
+
+```
+
+
+```{r}
+intervention_resolution_candidate_tb <-
+
+  intervention_resolution_profile_tb %>%
+
+  dplyr::filter(
+    Intervention_Count > 1
+  )
+```
+
+```{r}
+intervention_resolution_risk_tb <-
+
+  intervention_resolution_profile_tb %>%
+
+  dplyr::mutate(
+
+    Intervention_Resolution_Risk =
+
+      Evaluation_Assembly_Mode == "Metadata_Linkage" &
+
+      Intervention_Count > 1 &
+
+      Distinct_Statuses > 1
+
+  ) %>%
+
+  dplyr::arrange(
+
+    dplyr::desc(
+      Intervention_Resolution_Risk
+    ),
+
+    dplyr::desc(
+      Intervention_Count
+    )
+
+  )
+```
+
+```{r}
+economic_evidence_profile_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::count(
+
+    Final_Intervention,
+
+    Cost_Effectiveness_Status,
+
+    sort = TRUE
+
+  )
+```
+
+```{r}
+intervention_evidence_profile_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::count(
+
+    Final_Intervention,
+
+    Cost_Effectiveness_Status,
+
+    sort = TRUE
+
+  )
+```
+
+```{r}
+economic_result_summary_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::group_by(
+    Cost_Effectiveness_Status
+  ) %>%
+
+  dplyr::summarise(
+
+    Evaluations =
+      dplyr::n(),
+
+    Papers =
+
+      dplyr::n_distinct(
+        Paper_id
+      ),
+
+    .groups = "drop"
+
+  )
+```
+
+```{r}
+paper_economic_profile_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::summarise(
+
+    Has_Dominant = any(
+      Cost_Effectiveness_Status == "Dominant"
+    ),
+
+    Has_Dominated = any(
+      Cost_Effectiveness_Status == "Dominated"
+    ),
+
+    Has_Numeric = any(
+      Cost_Effectiveness_Status == "Numeric"
+    ),
+
+    .groups = "drop"
+
+  )
+```
+
+
+
+### Master table definition
+
+```{r}
+master_table_schema_tb <- tibble::tribble(
+
+~Field,
+~Priority,
+
+"Paper_id",                     "Core",
+"Final_Intervention",           "Core",
+"Final_Comparator",             "Core",
+
+"Evaluation_Method",            "Core",
+"Perspective",                  "Core",
+"Time_Horizon",                 "Core",
+
+"Outcome_Measure",              "Core",
+"Statistic_Type",               "Core",
+
+"Incremental_Cost",             "Core",
+"Incremental_Cost_Type",        "Core",
+
+"Incremental_Outcome",          "Core",
+
+"Cost_Effectiveness_Status",    "Core",
+"Cost_Effectiveness_Value",     "Core",
+
+"Final_Result_Text",            "Core",
+
+"Evaluation_Assembly_Mode",     "Provenance",
+"Comparison_Provenance",        "Provenance",
+
+"QA_Assessment",                "QA",
+"Validation_Policy",            "QA"
+
+)
+```
+
+```{r}
+comparison_results_joinability_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::distinct(
+    Paper_id
+  ) %>%
+
+  dplyr::left_join(
+
+    economic_evaluation_unit_deduplicated_tb %>%
+
+      dplyr::count(
+        Paper_id,
+        name = "Evaluation_Unit_Count"
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Joinability =
+
+      dplyr::case_when(
+
+        Paper_id %in% c(
+          "549",
+          "551"
+        ) ~
+          "Intervention_Resolution_Required",
+
+        Paper_id == "486" ~
+          "Comparison_Linkage_Artefact",
+
+        TRUE ~
+          "Likely_Joinable"
+
+      )
+
+  )
+```
+
+
+
+```{r}
+cost_coverage_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::distinct(
+    Paper_id
+  ) %>%
+
+  dplyr::left_join(
+
+    cost_final_tb %>%
+
+      dplyr::count(
+        Paper_id,
+        name = "Cost_Records"
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Cost_Records =
+      tidyr::replace_na(
+        Cost_Records,
+        0L
+      )
+
+  )
+```
+
+
+```{r}
+outcome_coverage_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::distinct(
+    Paper_id
+  ) %>%
+
+  dplyr::left_join(
+
+    outcome_final_tb %>%
+
+      dplyr::count(
+        Paper_id,
+        name = "Outcome_Records"
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Outcome_Records =
+
+      tidyr::replace_na(
+        Outcome_Records,
+        0L
+      )
+
+  )
+```
 
 
 ### Development notes
@@ -4900,3 +5555,7 @@ economic_evaluation_unit_tb
 
 Unique analytic units are retained in
 economic_evaluation_unit_deduplicated_tb
+
+
+
+Across 36 papers, only 2 papers (549 and 551) exhibit intervention-resolution risk under the current metadata-linkage framework. The principal sources of economic-validation complexity are extraction semantics, policy choice, and intervention attribution, rather than reviewer miscoding.

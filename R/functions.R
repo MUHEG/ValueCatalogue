@@ -3785,7 +3785,27 @@ get_variant_segment <- function(
   )
   
 }
-
+make_expected_class <- function(
+    cost_value,
+    outcome_value
+) {
+  
+  dplyr::case_when(
+    
+    cost_value < 0 &
+      outcome_value > 0 ~
+      "Dominant",
+    
+    cost_value > 0 &
+      outcome_value < 0 ~
+      "Dominated",
+    
+    TRUE ~
+      "Numeric"
+    
+  )
+  
+}
 make_result_classification <- function(label_chr) {
   
   label_lower_chr <- stringr::str_to_lower(label_chr)
