@@ -268,6 +268,23 @@ multidimension_outcome_patterns_ls <- list(
 ```
 
 ```{r}
+# dimension_anchor_patterns_ls <- list(
+# 
+#  QALY = "qalys?",
+# 
+#  DALY = "dalys?",
+# 
+#  PSP = "psp",
+# 
+#  RELAPSE = "relapse"
+# 
+# )
+```
+
+
+
+
+```{r}
 outcome_grammar_paper_ids_ls <- list(
 
   Embedded_CE_Tuple =
@@ -5518,6 +5535,727 @@ outcome_coverage_tb <-
       tidyr::replace_na(
         Outcome_Records,
         0L
+      )
+
+  )
+```
+
+```{r}
+tuple_resolution_profile_tb <-
+
+  economic_tuple_profile_tb %>%
+
+  dplyr::left_join(
+
+    cost_coverage_tb,
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::left_join(
+
+    outcome_coverage_tb,
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::left_join(
+
+    comparison_results_joinability_tb %>%
+
+      dplyr::select(
+        Paper_id,
+        Joinability
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Resolution_Strategy =
+
+      dplyr::case_when(
+
+        Paper_id %in% c(
+          "549",
+          "551"
+        ) ~
+          "Intervention_Resolution",
+
+        Paper_id == "486" ~
+          "Comparison_Linkage",
+
+        Outcome_Records > 1 ~
+          "Outcome_Matched",
+
+        Potential_Tuples == 1 ~
+          "Direct",
+
+        TRUE ~
+          "Direct"
+
+      )
+
+  )
+```
+
+```{r}
+direct_papers_chr <-
+
+  tuple_resolution_profile_tb %>%
+
+  dplyr::filter(
+    Resolution_Strategy == "Direct"
+  ) %>%
+
+  dplyr::pull(
+    Paper_id
+  )
+
+comparison_results_master_direct_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::filter(
+    Paper_id %in% direct_papers_chr
+  )
+```
+```{r}
+tuple_resolution_profile_tb <-
+
+  tuple_resolution_profile_tb %>%
+
+  dplyr::mutate(
+
+    Resolution_Strategy =
+
+      dplyr::case_when(
+
+        Paper_id == "543" ~
+          "No_Evaluation_Unit",
+
+        TRUE ~
+          Resolution_Strategy
+
+      )
+
+  )
+
+```
+
+```{r}
+outcome_matched_audit_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::filter(
+    Paper_id %in% c(
+      "435",
+      "436",
+      "462",
+      "622"
+    )
+  ) %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Outcome_Measure,
+
+    Cost_Effectiveness_Status,
+
+    Cost_Effectiveness_Value,
+
+    Final_Result_Text
+
+  ) %>%
+
+  dplyr::arrange(
+    Paper_id,
+    Outcome_Measure
+  )
+```
+
+```{r}
+evaluation_units_with_outcomes_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::left_join(
+
+    outcome_final_tb %>%
+
+      dplyr::rename(
+        Outcome_Measure = Outcome_Dimension,
+        Incremental_Outcome = Outcome_Value
+      ),
+
+    by = c(
+      "Paper_id",
+      "Outcome_Measure"
+    )
+
+  )
+```
+
+```{r}
+cost_resolution_profile_tb <-
+
+  cost_final_tb %>%
+
+  dplyr::count(
+    Paper_id,
+    name = "Cost_Records"
+  ) %>%
+
+  dplyr::left_join(
+
+    economic_evaluation_unit_deduplicated_tb %>%
+
+      dplyr::count(
+        Paper_id,
+        name = "Evaluation_Units"
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::left_join(
+
+    tuple_resolution_profile_tb %>%
+
+      dplyr::select(
+        Paper_id,
+        Resolution_Strategy
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Cost_Attachment_Risk =
+
+      dplyr::case_when(
+
+        Cost_Records == 1 ~
+          "Low",
+
+        Cost_Records <= 4 ~
+          "Moderate",
+
+        TRUE ~
+          "High"
+
+      )
+
+  ) %>%
+
+  dplyr::arrange(
+    dplyr::desc(Cost_Records)
+  )
+```
+
+```{r}
+primary_cost_tb <-
+
+  cost_final_tb %>%
+
+  dplyr::mutate(
+
+    Cost_Priority =
+
+      dplyr::case_when(
+
+        Cost_Type == "Total_Cost" ~ 1L,
+
+        Cost_Type == "Healthcare_Utilisation_Cost" ~ 2L,
+
+        Cost_Type == "Mean_Cost" ~ 3L,
+
+        Cost_Type == "Intervention_Cost" ~ 4L,
+
+        TRUE ~ 99L
+
+      )
+
+  ) %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::arrange(
+    Cost_Priority,
+    .by_group = TRUE
+  ) %>%
+
+  dplyr::slice(1) %>%
+
+  dplyr::ungroup()
+```
+
+```{r}
+cost_selection_tb <-
+
+  cost_final_tb %>%
+
+  dplyr::mutate(
+
+    Cost_Priority =
+
+      dplyr::case_when(
+
+        Cost_Type == "Total_Cost" ~ 1L,
+
+        Cost_Type == "Healthcare_Utilisation_Cost" ~ 2L,
+
+        Cost_Type == "Mean_Cost" ~ 3L,
+
+        Cost_Type == "Intervention_Cost" ~ 4L,
+
+        TRUE ~ 99L
+
+      )
+
+  ) %>%
+
+  dplyr::arrange(
+    Paper_id,
+    Cost_Priority
+  ) %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::slice(1) %>%
+
+  dplyr::ungroup() %>%
+
+  dplyr::transmute(
+
+    Paper_id,
+
+    Incremental_Cost =
+      Cost_Value,
+
+    Incremental_Cost_Type =
+      Cost_Type,
+
+    Cost_Attachment_Method =
+
+      dplyr::case_when(
+
+        Cost_Type == "Total_Cost" ~
+          "Preferred_Total_Cost",
+
+        TRUE ~
+          "Fallback_NonTotalCost"
+
+      )
+
+  )
+```
+
+```{r}
+evaluation_units_with_costs_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::left_join(
+
+    cost_selection_tb,
+
+    by = "Paper_id"
+
+  )
+```
+
+```{r}
+comparison_results_master_candidate_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::left_join(
+
+    cost_selection_tb,
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::left_join(
+
+    outcome_final_tb %>%
+
+      dplyr::rename(
+        Outcome_Measure = Outcome_Dimension,
+        Incremental_Outcome = Outcome_Value
+      ),
+
+    by = c(
+      "Paper_id",
+      "Outcome_Measure"
+    )
+
+  ) %>%
+
+  dplyr::left_join(
+
+    comparison_results_joinability_tb %>%
+
+      dplyr::select(
+        Paper_id,
+        Joinability
+      ),
+
+    by = "Paper_id"
+
+  )
+```
+```{r}
+comparison_results_master_candidate_tb <-
+
+  comparison_results_master_candidate_tb %>%
+
+  dplyr::mutate(
+
+    Economic_Tuple_Completeness =
+
+      dplyr::case_when(
+
+        Joinability ==
+          "Intervention_Resolution_Required" ~
+          "Requires_Intervention_Resolution",
+
+        !is.na(Incremental_Cost) &
+        !is.na(Incremental_Outcome) ~
+          "Complete",
+
+        !is.na(Incremental_Cost) &
+        is.na(Incremental_Outcome) ~
+          "Cost_And_CE_Only",
+
+        is.na(Incremental_Cost) &
+        !is.na(Incremental_Outcome) ~
+          "Outcome_And_CE_Only",
+
+        TRUE ~
+          "Cost_Effectiveness_Only"
+
+      )
+
+  )
+```
+
+```{r}
+master_table_gap_register_tb <-
+
+  comparison_results_master_candidate_tb %>%
+
+  dplyr::left_join(
+
+    outcome_coverage_tb,
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::left_join(
+
+    cost_coverage_tb,
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Gap_Type =
+
+      dplyr::case_when(
+
+        Economic_Tuple_Completeness ==
+          "Complete" ~
+          "Complete",
+
+        Joinability ==
+          "Intervention_Resolution_Required" ~
+          "Intervention_Resolution",
+
+        is.na(Incremental_Cost) &
+          Cost_Records == 0 ~
+          "Cost_Not_Reported",
+
+        is.na(Incremental_Cost) &
+          Cost_Records > 0 ~
+          "Cost_Attachment_Failure",
+
+        is.na(Incremental_Outcome) &
+          Outcome_Records == 0 ~
+          "Outcome_Not_Extracted",
+
+        is.na(Incremental_Outcome) &
+          Outcome_Records > 0 ~
+          "Outcome_Value_Missing",
+
+        TRUE ~
+          "Requires_Review"
+
+      )
+
+  )
+```
+
+```{r}
+master_table_gap_register_tb <-
+
+  master_table_gap_register_tb %>%
+
+  dplyr::mutate(
+
+    Gap_Type =
+
+      dplyr::case_when(
+
+        Gap_Type == "Outcome_Not_Extracted" &
+          Paper_id %in% c(
+            "432",
+            "439",
+            "449"
+          ) ~
+          "Outcome_Dimension_Mismatch",
+
+        TRUE ~
+          Gap_Type
+
+      )
+
+  )
+```
+
+```{r}
+economic_tuple_validation_tb <-
+
+  comparison_results_master_candidate_tb %>%
+
+  dplyr::filter(
+
+    !is.na(Incremental_Cost),
+
+    !is.na(Incremental_Outcome),
+
+    !is.na(Cost_Effectiveness_Value),
+
+    Cost_Effectiveness_Status == "Numeric"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Expected_ICER =
+
+      abs(
+        Incremental_Cost /
+        Incremental_Outcome
+      ),
+
+    Validation_Ratio =
+
+      Cost_Effectiveness_Value /
+      Expected_ICER
+
+  )
+```
+
+```{r}
+economic_tuple_validation_tb <-
+
+  economic_tuple_validation_tb %>%
+
+  dplyr::mutate(
+
+    ICER_Validation_Status =
+
+      dplyr::case_when(
+
+        dplyr::between(
+          Validation_Ratio,
+          0.5,
+          2
+        ) ~
+          "Pass",
+
+        dplyr::between(
+          Validation_Ratio,
+          0.1,
+          10
+        ) ~
+          "Review",
+
+        TRUE ~
+          "Likely_Linkage_Error"
+
+      )
+
+  )
+```
+
+```{r}
+master_table_remediation_queue_tb <-
+
+  master_table_gap_register_tb %>%
+
+  dplyr::filter(
+    Gap_Type != "Complete"
+  ) %>%
+
+  dplyr::count(
+    Gap_Type,
+    Paper_id,
+    sort = TRUE
+  ) %>%
+
+  dplyr::arrange(
+    Gap_Type,
+    dplyr::desc(n)
+  )
+```
+
+```{r}
+outcome_value_missing_tb <-
+
+  master_table_gap_register_tb %>%
+
+  dplyr::filter(
+    Gap_Type == "Outcome_Value_Missing"
+  )
+```
+
+
+```{r}
+outcome_recovery_queue_tb <-
+
+  master_table_gap_register_tb %>%
+
+  dplyr::filter(
+
+    Gap_Type %in% c(
+
+      "Outcome_Value_Missing",
+
+      "Outcome_Not_Extracted"
+
+    )
+
+  ) %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Gap_Type,
+
+    Outcome_Measure,
+
+    Final_Result_Text,
+
+    Cost_Effectiveness_Value,
+
+    Cost_Effectiveness_Status
+
+  )
+```
+
+
+```{r}
+economic_tuple_validation_tb <-
+
+  economic_tuple_validation_tb %>%
+
+  dplyr::mutate(
+
+    ICER_Validation_Status =
+
+      dplyr::case_when(
+
+        dplyr::between(
+
+          Validation_Ratio,
+
+          0.5,
+
+          2
+
+        ) ~
+
+          "Pass",
+
+        dplyr::between(
+
+          Validation_Ratio,
+
+          0.1,
+
+          10
+
+        ) ~
+
+          "Review",
+
+        TRUE ~
+
+          "Likely_Linkage_Error"
+
+      )
+
+  )
+```
+
+
+```{r}
+master_table_readiness_tb <-
+
+  master_table_gap_register_tb %>%
+
+  dplyr::mutate(
+
+    Readiness_Status =
+
+      dplyr::case_when(
+
+        Gap_Type == "Complete" ~
+
+          "Report_Ready",
+
+        Gap_Type == "Intervention_Resolution" ~
+
+          "Intervention_Resolution",
+
+        Gap_Type == "Outcome_Value_Missing" ~
+
+          "Outcome_Review",
+
+        Gap_Type == "Outcome_Not_Extracted" ~
+
+          "Outcome_Extraction_Review",
+
+        Gap_Type == "Cost_Not_Reported" ~
+
+          "CE_Only",
+
+        TRUE ~
+
+          "Requires_Review"
+
       )
 
   )

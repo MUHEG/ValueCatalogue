@@ -1349,60 +1349,86 @@ get_intervention_label <- function(intervention_text_chr) {
   
 }
 
-get_multidimension_outcome_text <- function( ### REDESIGN WITH NEW DATA
-    outcome_text_chr,
-    outcome_dimension_chr,
-    multidimension_outcome_patterns_ls
+get_multidimension_outcome_text <- function(
+    
+  outcome_text_chr,
+  
+  outcome_dimension_chr,
+  
+  multidimension_outcome_patterns_ls
+  
 ) {
   
   if (
-    is.na(
-      outcome_dimension_chr
-    )
+    is.na(outcome_dimension_chr)
   ) {
     
-    return(
-      outcome_text_chr
-    )
+    return(outcome_text_chr)
     
   }
   
-  anchor_chr <-
-    
+  target_anchor_chr <-
     multidimension_outcome_patterns_ls[[outcome_dimension_chr]]
   
   if (
-    is.null(
-      anchor_chr
-    )
+    is.null(target_anchor_chr)
   ) {
     
-    return(
-      outcome_text_chr
-    )
+    return(outcome_text_chr)
     
   }
   
   text_lower_chr <-
-    
     stringr::str_to_lower(
       outcome_text_chr
     )
   
-  anchor_loc_int <-
+  ## identify every anchor present in the text
+  
+  anchor_tb <-
     
-    stringr::str_locate(
+    purrr::imap_dfr(
       
-      text_lower_chr,
+      multidimension_outcome_patterns_ls,
       
-      anchor_chr
-      
-    )[1]
+      function(
+    pattern_chr,
+    dimension_chr
+      ) {
+        
+        loc_int <-
+          
+          stringr::str_locate(
+            text_lower_chr,
+            pattern_chr
+          )[1]
+        
+        if (
+          is.na(loc_int)
+        ) {
+          
+          return(NULL)
+          
+        }
+        
+        tibble::tibble(
+          
+          Dimension =
+            dimension_chr,
+          
+          Anchor_Start =
+            loc_int
+          
+        )
+        
+      }
+    
+    )
   
   if (
-    is.na(
-      anchor_loc_int
-    )
+    nrow(anchor_tb) == 0 ||
+    !"Anchor_Start" %in%
+    names(anchor_tb)
   ) {
     
     return(
@@ -1411,93 +1437,106 @@ get_multidimension_outcome_text <- function( ### REDESIGN WITH NEW DATA
     
   }
   
-  if (
-    outcome_dimension_chr %in%
-    c(
-      "DALY",
-      "RELAPSE"
+  anchor_tb <-
+    
+    anchor_tb %>%
+    
+    dplyr::arrange(
+      Anchor_Start
     )
+  
+  target_row_int <-
+    
+    which(
+      anchor_tb$Dimension ==
+        outcome_dimension_chr
+    )
+  
+  if (
+    length(target_row_int) == 0
   ) {
     
-    return(
-      
-      stringr::str_squish(
-        
-        substr(
-          
-          outcome_text_chr,
-          
-          anchor_loc_int,
-          
-          nchar(
-            outcome_text_chr
-          )
-          
-        )
-        
-      )
-      
-    )
+    return(outcome_text_chr)
     
   }
   
-  if (
-    outcome_dimension_chr == "PSP"
-  ) {
+  target_anchor_start_int <-
     
-    qaly_anchor_chr <-
-      
-      multidimension_outcome_patterns_ls[["QALY"]]
+    anchor_tb$Anchor_Start[
+      target_row_int
+    ]
+  
+  next_anchor_start_int <-
     
-    qaly_loc_int <-
+    if (
+      target_row_int <
+      nrow(anchor_tb)
+    ) {
       
-      stringr::str_locate(
-        
-        text_lower_chr,
-        
-        qaly_anchor_chr
-        
-      )[1]
-    
-    end_int <-
+      anchor_tb$Anchor_Start[
+        target_row_int + 1
+      ] - 1
       
-      if (
-        !is.na(
-          qaly_loc_int
-        )
-      ) {
-        
-        qaly_loc_int - 1
-        
-      } else {
-        
-        nchar(
-          outcome_text_chr
-        )
-        
-      }
-    
-    return(
+    } else {
       
-      stringr::str_squish(
-        
-        substr(
-          
-          outcome_text_chr,
-          
-          anchor_loc_int,
-          
-          end_int
-          
-        )
-        
+      nchar(
+        outcome_text_chr
       )
       
-    )
-    
-  }
+    }
   
-  outcome_text_chr
+  ## search backwards for nearest number
+  
+  prefix_chr <-
+    
+    substr(
+      outcome_text_chr,
+      1,
+      target_anchor_start_int
+    )
+  
+  number_locs_tb <-
+    
+    stringr::str_locate_all(
+      
+      prefix_chr,
+      
+      "[-−+]?[0-9,.]+"
+      
+    )[[1]]
+  
+  start_int <-
+    
+    if (
+      nrow(number_locs_tb) > 0
+    ) {
+      
+      number_locs_tb[
+        nrow(number_locs_tb),
+        "start"
+      ]
+      
+    } else {
+      
+      target_anchor_start_int
+      
+    }
+  
+  extracted_chr <-
+    
+    substr(
+      
+      outcome_text_chr,
+      
+      start_int,
+      
+      next_anchor_start_int
+      
+    )
+  
+  stringr::str_squish(
+    extracted_chr
+  )
   
 }
 
