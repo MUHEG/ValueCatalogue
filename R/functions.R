@@ -1363,7 +1363,9 @@ get_multidimension_outcome_text <- function(
     is.na(outcome_dimension_chr)
   ) {
     
-    return(outcome_text_chr)
+    return(
+      outcome_text_chr
+    )
     
   }
   
@@ -1371,19 +1373,22 @@ get_multidimension_outcome_text <- function(
     multidimension_outcome_patterns_ls[[outcome_dimension_chr]]
   
   if (
-    is.null(target_anchor_chr)
+    is.null(
+      target_anchor_chr
+    )
   ) {
     
-    return(outcome_text_chr)
+    return(
+      outcome_text_chr
+    )
     
   }
   
   text_lower_chr <-
+    
     stringr::str_to_lower(
       outcome_text_chr
     )
-  
-  ## identify every anchor present in the text
   
   anchor_tb <-
     
@@ -1453,10 +1458,14 @@ get_multidimension_outcome_text <- function(
     )
   
   if (
-    length(target_row_int) == 0
+    length(
+      target_row_int
+    ) == 0
   ) {
     
-    return(outcome_text_chr)
+    return(
+      outcome_text_chr
+    )
     
   }
   
@@ -1485,42 +1494,81 @@ get_multidimension_outcome_text <- function(
       
     }
   
-  ## search backwards for nearest number
+  ## NEW LOGIC
   
-  prefix_chr <-
+  anchor_prefix_chr <-
     
     substr(
+      
       outcome_text_chr,
-      1,
+      
+      max(
+        1,
+        target_anchor_start_int - 40
+      ),
+      
       target_anchor_start_int
+      
     )
   
-  number_locs_tb <-
+  starts_new_clause_lgl <-
     
-    stringr::str_locate_all(
+    stringr::str_detect(
       
-      prefix_chr,
+      anchor_prefix_chr,
       
-      "[-−+]?[0-9,.]+"
+      ";\\s*[A-Za-z ]*$"
       
-    )[[1]]
+    )
   
-  start_int <-
+  if (
+    starts_new_clause_lgl
+  ) {
     
-    if (
-      nrow(number_locs_tb) > 0
-    ) {
-      
-      number_locs_tb[
-        nrow(number_locs_tb),
-        "start"
-      ]
-      
-    } else {
+    start_int <-
       
       target_anchor_start_int
+    
+  } else {
+    
+    prefix_chr <-
       
-    }
+      substr(
+        outcome_text_chr,
+        1,
+        target_anchor_start_int
+      )
+    
+    number_locs_tb <-
+      
+      stringr::str_locate_all(
+        
+        prefix_chr,
+        
+        "[-−+]?[0-9,.]+"
+        
+      )[[1]]
+    
+    start_int <-
+      
+      if (
+        nrow(
+          number_locs_tb
+        ) > 0
+      ) {
+        
+        number_locs_tb[
+          nrow(number_locs_tb),
+          "start"
+        ]
+        
+      } else {
+        
+        target_anchor_start_int
+        
+      }
+    
+  }
   
   extracted_chr <-
     
@@ -1999,21 +2047,37 @@ get_outcome_blocks <- function(
       start_int
     )
   
-  start_pos <-
-    
-    matches_tb$
-    end_int[1] + 1
+  #### TEMP
+  # matches_tb %>%
+  #   print(n = Inf)
+  ##### TEMP
   
-  outcome_text_chr <-
+  matched_label_chr <-
     
     substr(
       
       text_chr,
       
-      start_pos,
+      matches_tb$start_int[1],
       
-      nchar(
-        text_chr
+      matches_tb$end_int[1]
+      
+    )
+  
+  outcome_text_chr <-
+    
+    paste(
+      
+      matched_label_chr,
+      
+      substr(
+        
+        text_chr,
+        
+        matches_tb$end_int[1] + 1,
+        
+        nchar(text_chr)
+        
       )
       
     )

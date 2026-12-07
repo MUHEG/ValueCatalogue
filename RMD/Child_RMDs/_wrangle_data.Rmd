@@ -678,27 +678,38 @@ outcome_tb <-
 
     Detected_Outcome_Dimensions =
 
-      purrr::pmap_chr(
+      purrr::map2_chr(
 
-        list(
-          Outcome_Type,
-          Outcome_Text
-        ),
+        Outcome_Type,
+
+        Outcome_Text,
 
         function(
+
           outcome_type_chr,
+
           outcome_text_chr
+
         ) {
 
+          detected_dimensions_chr <-
+
+            get_detected_dimensions(
+
+              outcome_text_chr,
+
+              outcome_dimension_patterns_ls
+
+            )
+
           if (
-            !is.na(
-              outcome_type_chr
-            ) &&
-            outcome_type_chr %in%
-              c(
-                "QALY",
-                "DALY"
-              )
+
+            is.na(
+              detected_dimensions_chr
+            ) ||
+
+            detected_dimensions_chr == ""
+
           ) {
 
             return(
@@ -707,10 +718,7 @@ outcome_tb <-
 
           }
 
-          get_detected_dimensions(
-            outcome_text_chr,
-            outcome_dimension_patterns_ls
-          )
+          detected_dimensions_chr
 
         }
 
