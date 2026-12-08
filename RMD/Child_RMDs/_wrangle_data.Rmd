@@ -123,6 +123,13 @@ outcome_dimension_patterns_ls <- list(
       "dalys"
     ),
 
+  HONOS =
+c(
+  "honos"
+),
+
+  
+  
   PSP =
     c(
       "psp point",
@@ -130,10 +137,12 @@ outcome_dimension_patterns_ls <- list(
     ),
 
   MDE_DAY =
-    c(
-      "mde day",
-      "mde days"
-    ),
+c(
+  "mde day",
+  "mde days",
+  "major depressive episode",
+  "major depressive episodes"
+),
 
   RELAPSE =
     c(
@@ -216,6 +225,9 @@ outcome_value_patterns_ls <- list(
   DALY =
     "[-−+]?[0-9,.]+\\s+DALYs?",
   
+  HONOS =
+  "[-−+]?[0-9,.]+",
+  
   MDE_DAY =
   "[-−+]?[0-9,.]+\\s+mde\\s+days?",
 
@@ -251,6 +263,8 @@ multidimension_outcome_patterns_ls <- list(
 
   DALY =
     "daly",
+  
+  HONOS = "honos",
 
   MDE_DAY =
   "mde day",
@@ -4049,6 +4063,36 @@ economic_evaluation_unit_deduplicated_tb <-
   )
 ```
 
+```{r}
+ce_results_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Final_Intervention,
+
+    Final_Comparator,
+
+    Evaluation_Method,
+
+    Perspective,
+
+    Time_Horizon,
+
+    Outcome_Measure,
+
+    Cost_Effectiveness_Status,
+
+    Cost_Effectiveness_Value,
+
+    Final_Result_Text
+
+  )
+```
+
 
 
 ```{r}
@@ -5873,61 +5917,255 @@ cost_selection_tb <-
   )
 ```
 
-```{r}
-evaluation_units_with_costs_tb <-
 
-  economic_evaluation_unit_deduplicated_tb %>%
+```{r}
+cost_linkage_eligibility_tb <-
+
+  comparison_catalogue_tb %>%
+
+  dplyr::count(
+    Paper_id,
+    name = "Comparisons"
+  ) %>%
 
   dplyr::left_join(
 
-    cost_selection_tb,
+    cost_final_tb %>%
+
+      dplyr::count(
+        Paper_id,
+        name = "Costs"
+      ),
 
     by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Cost_Linkage_Method =
+
+      dplyr::case_when(
+
+        Comparisons == Costs ~
+          "Sequence",
+
+        TRUE ~
+          "Default"
+
+      )
+
+  )
+
+```
+
+```{r}
+cost_sequence_linkage_tb <-
+
+  cost_final_tb %>%
+
+  dplyr::semi_join(
+
+    cost_linkage_eligibility_tb %>%
+
+      dplyr::filter(
+        Cost_Linkage_Method == "Sequence"
+      ) %>%
+
+      dplyr::select(
+        Paper_id
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::mutate(
+
+    Comparison_Seq =
+      dplyr::row_number()
+
+  ) %>%
+
+  dplyr::ungroup()
+```
+
+```{r}
+cost_linkage_tb <-
+
+  cost_final_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::mutate(
+    Comparison_Seq =
+      dplyr::row_number()
+  ) %>%
+
+  dplyr::ungroup()
+```
+
+```{r}
+comparison_catalogue_indexed_tb <-
+
+  comparison_catalogue_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::mutate(
+
+    Comparison_Seq =
+      dplyr::row_number()
+
+  ) %>%
+
+  dplyr::ungroup()
+```
+
+```{r}
+cost_sequence_attached_tb <-
+
+  comparison_catalogue_indexed_tb %>%
+
+  dplyr::inner_join(
+
+    cost_sequence_linkage_tb %>%
+
+      dplyr::select(
+
+        Paper_id,
+
+        Comparison_Seq,
+
+        Cost_Type,
+
+        Cost_Value
+
+      ),
+
+    by = c(
+      "Paper_id",
+      "Comparison_Seq"
+    )
 
   )
 ```
 
 ```{r}
-comparison_results_master_candidate_tb <-
+cost_sequence_attached_tb <-
 
-  economic_evaluation_unit_deduplicated_tb %>%
+  cost_sequence_attached_tb %>%
 
-  dplyr::left_join(
+  dplyr::transmute(
 
-    cost_selection_tb,
+    Paper_id,
 
-    by = "Paper_id"
+    Comparison_Intervention_Label,
 
-  ) %>%
+    Comparison_Comparator_Label,
 
-  dplyr::left_join(
+    Incremental_Cost =
+      Cost_Value,
 
-    outcome_final_tb %>%
+    Incremental_Cost_Type =
+      Cost_Type,
 
-      dplyr::rename(
-        Outcome_Measure = Outcome_Dimension,
-        Incremental_Outcome = Outcome_Value
-      ),
+    Cost_Attachment_Method =
+      "Sequence_Linkage"
 
-    by = c(
-      "Paper_id",
-      "Outcome_Measure"
-    )
+  )
+```
 
-  ) %>%
 
-  dplyr::left_join(
+```{r}
+cost_selection_default_tb <-
 
-    comparison_results_joinability_tb %>%
+  cost_selection_tb %>%
+
+  dplyr::semi_join(
+
+    cost_linkage_eligibility_tb %>%
+
+      dplyr::filter(
+        Cost_Linkage_Method == "Default"
+      ) %>%
 
       dplyr::select(
-        Paper_id,
-        Joinability
+        Paper_id
       ),
 
     by = "Paper_id"
 
   )
+
+```
+```{r}
+cost_attachment_tb <-
+
+  dplyr::bind_rows(
+
+    cost_selection_default_tb,
+
+    cost_sequence_attached_tb
+
+  )
+```
+```{r}
+cost_join_validation_tb <-
+
+  economic_evaluation_unit_deduplicated_tb %>%
+
+  dplyr::left_join(
+
+    cost_attachment_tb,
+
+    by = c(
+
+      "Paper_id",
+
+      "Final_Intervention" =
+        "Comparison_Intervention_Label",
+
+      "Final_Comparator" =
+        "Comparison_Comparator_Label"
+
+    )
+
+  )
+```
+
+
+
+```{r}
+comparison_results_master_candidate_tb <-
+ cost_join_validation_tb %>%
+ dplyr::left_join(
+   outcome_final_tb %>%
+     dplyr::rename(
+       Outcome_Measure = Outcome_Dimension,
+       Incremental_Outcome = Outcome_Value
+     ),
+   by = c(
+     "Paper_id",
+     "Outcome_Measure"
+   )
+ ) %>%
+ dplyr::left_join(
+   comparison_results_joinability_tb %>%
+     dplyr::select(
+       Paper_id,
+       Joinability
+     ),
+   by = "Paper_id"
+ )
 ```
 ```{r}
 comparison_results_master_candidate_tb <-
@@ -5963,6 +6201,50 @@ comparison_results_master_candidate_tb <-
 
   )
 ```
+
+```{r}
+comparison_results_master_candidate_tb <-
+
+  comparison_results_master_candidate_tb %>%
+
+  dplyr::mutate(
+
+    Outcome_Attachment_Method =
+
+      dplyr::case_when(
+
+        Paper_id == "449" ~
+          "Requires_Comparison_Outcome_Extraction",
+
+        TRUE ~
+          "Broadcast"
+
+      )
+
+  )
+```
+
+```{r}
+comparison_coverage_tb <-
+
+  cost_final_tb %>%
+  dplyr::count(
+    Paper_id,
+    name = "Cost_Records"
+  ) %>%
+
+  dplyr::left_join(
+    comparison_catalogue_tb %>%
+      dplyr::count(
+        Paper_id,
+        name = "Comparison_Records"
+      ),
+    by = "Paper_id"
+  )
+
+```
+
+
 
 ```{r}
 master_table_gap_register_tb <-
@@ -6139,6 +6421,123 @@ master_table_remediation_queue_tb <-
 ```
 
 ```{r}
+outcome_linkage_eligibility_tb <-
+
+  comparison_catalogue_tb %>%
+
+  dplyr::count(
+    Paper_id,
+    name = "Comparisons"
+  ) %>%
+
+  dplyr::left_join(
+
+    outcome_final_tb %>%
+
+      dplyr::count(
+        Paper_id,
+        name = "Outcomes"
+      ),
+
+    by = "Paper_id"
+
+  ) %>%
+
+  dplyr::mutate(
+
+    Outcome_Linkage_Method =
+
+      dplyr::case_when(
+
+        Comparisons == Outcomes ~
+          "Sequence",
+
+        TRUE ~
+          "Broadcast"
+
+      )
+
+  )
+```
+
+
+```{r}
+outcome_linkage_eligibility_tb %>%
+
+  dplyr::filter(
+    Outcome_Linkage_Method ==
+      "Sequence"
+  )
+```
+
+```{r}
+outcome_sequence_linkage_tb <-
+
+  outcome_final_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::mutate(
+    Comparison_Seq =
+      dplyr::row_number()
+  ) %>%
+
+  dplyr::ungroup()
+```
+
+```{r}
+outcome_sequence_attached_tb <-
+
+  comparison_catalogue_indexed_tb %>%
+
+  dplyr::inner_join(
+
+    outcome_sequence_linkage_tb,
+
+    by = c(
+      "Paper_id",
+      "Comparison_Seq"
+    )
+
+  )
+```
+```{r}
+outcome_sequence_linkage_tb <-
+
+  outcome_final_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::mutate(
+    Comparison_Seq =
+      dplyr::row_number()
+  ) %>%
+
+  dplyr::ungroup()
+```
+
+```{r}
+outcome_sequence_attached_tb <-
+
+  comparison_catalogue_indexed_tb %>%
+
+  dplyr::inner_join(
+
+    outcome_sequence_linkage_tb,
+
+    by = c(
+      "Paper_id",
+      "Comparison_Seq"
+    )
+
+  )
+```
+
+```{r}
 outcome_value_missing_tb <-
 
   master_table_gap_register_tb %>%
@@ -6270,7 +6669,660 @@ master_table_readiness_tb <-
 ```
 
 
+```{r}
+reporting_master_tb <-
+
+  comparison_results_master_candidate_tb %>%
+
+  dplyr::filter(
+    Economic_Tuple_Completeness == "Complete"
+  ) %>%
+
+  dplyr::transmute(
+
+    Paper_id,
+
+    Final_Intervention,
+
+    Final_Comparator,
+
+    Evaluation_Method,
+
+    Perspective,
+
+    Time_Horizon,
+
+    Outcome_Measure,
+
+    Incremental_Cost,
+
+    Incremental_Cost_Type,
+
+    Incremental_Outcome,
+
+    Cost_Effectiveness_Status,
+
+    Cost_Effectiveness_Value,
+
+    Final_Result_Text,
+
+    Evaluation_Assembly_Mode,
+
+    Comparison_Provenance
+
+  ) %>%
+
+  dplyr::arrange(
+
+    Paper_id,
+
+    Outcome_Measure,
+
+    Perspective
+
+  )
+```
+
+```{r}
+reporting_master_tb <-
+
+  reporting_master_tb %>%
+
+  dplyr::mutate(
+
+    Evaluation_Method_Normalized =
+
+      purrr::map_chr(
+
+        Evaluation_Method,
+
+        function(x) {
+
+          x %>%
+
+            stringr::str_split(
+              ";\\s*"
+            ) %>%
+
+            unlist() %>%
+
+            unique() %>%
+
+            sort() %>%
+
+            paste(
+              collapse = "; "
+            )
+
+        }
+
+      )
+
+  )
+```
+
+
+
+```{r}
+reporting_profile_tb <-
+
+  reporting_master_tb %>%
+
+  dplyr::summarise(
+
+    Evaluation_Units =
+      dplyr::n(),
+
+    Papers =
+      dplyr::n_distinct(
+        Paper_id
+      ),
+
+    Outcomes =
+      dplyr::n_distinct(
+        Outcome_Measure
+      ),
+
+    Interventions =
+      dplyr::n_distinct(
+        Final_Intervention
+      )
+
+  )
+```
+
+```{r}
+tuple_attachment_risk_tb <-
+
+  comparison_results_master_candidate_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::summarise(
+
+    Evaluation_Units =
+      dplyr::n(),
+
+    Distinct_Outcomes =
+      dplyr::n_distinct(
+        Outcome_Measure
+      ),
+
+    Distinct_Comparisons =
+      dplyr::n_distinct(
+        paste(
+          Final_Intervention,
+          Final_Comparator
+        )
+      ),
+
+    Distinct_Costs =
+      dplyr::n_distinct(
+        Incremental_Cost
+      ),
+
+    Distinct_Outcomes_Values =
+      dplyr::n_distinct(
+        Incremental_Outcome
+      ),
+
+    .groups = "drop"
+
+  )
+```
+```{r}
+tuple_linkage_audit_tb <-
+
+  reporting_master_tb %>%
+
+  dplyr::filter(
+    Paper_id %in% c(
+      "432",
+      "438",
+      "449",
+      "499",
+      "504"
+    )
+  ) %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Final_Intervention,
+
+    Final_Comparator,
+
+    Outcome_Measure,
+
+    Incremental_Cost,
+
+    Incremental_Outcome,
+
+    Cost_Effectiveness_Status,
+
+    Cost_Effectiveness_Value,
+
+    Final_Result_Text
+
+  ) %>%
+
+  dplyr::arrange(
+    Paper_id
+  )
+```
+```{r}
+tuple_linkage_priority_tb <-
+
+  tuple_linkage_audit_tb %>%
+
+  dplyr::mutate(
+
+    Linkage_Assessment =
+
+      dplyr::case_when(
+
+        Paper_id %in% c(
+          "432",
+          "449"
+        ) ~
+          "Confirmed_Linkage_Failure",
+
+        TRUE ~
+          "Requires_Source_Review"
+
+      )
+
+  )
+
+```
+
+```{r}
+tuple_validity_tb <-
+
+  comparison_results_master_candidate_tb %>%
+
+  dplyr::group_by(
+    Paper_id
+  ) %>%
+
+  dplyr::summarise(
+
+    Comparisons =
+      dplyr::n_distinct(
+        paste(
+          Final_Intervention,
+          Final_Comparator
+        )
+      ),
+
+    Costs =
+      dplyr::n_distinct(
+        Incremental_Cost
+      ),
+
+    Outcomes =
+      dplyr::n_distinct(
+        Incremental_Outcome
+      ),
+
+    Outcome_Measures =
+      dplyr::n_distinct(
+        Outcome_Measure
+      ),
+
+    Tuple_Linkage_Status =
+
+      dplyr::case_when(
+
+        Comparisons == 1 ~
+          "Valid",
+
+        Comparisons > 1 &
+          Costs == Comparisons ~
+          "Valid",
+
+        TRUE ~
+          "Requires_Comparison_Linkage"
+
+      )
+
+  )
+```
+
+```{r}
+tuple_linkage_review_tb <-
+
+  reporting_master_tb %>%
+
+  dplyr::filter(
+    Paper_id %in% c(
+      "432",
+      "438",
+      "449",
+      "499",
+      "504"
+    )
+  ) %>%
+
+  dplyr::arrange(
+    Paper_id
+  )
+```
+
+
+
 ### Development notes
+
+```{r}
+release_metadata_tb <-
+
+  tibble::tribble(
+
+    ~Field,
+    ~Value,
+
+    "Release",
+    1,
+
+    "Evaluation_Units",
+    60,
+
+    "Papers",
+    29,
+
+    "Readiness_Percent",
+    69.8,
+
+    "Open_Remediation_Papers",
+    6
+
+  )
+```
+
+```{r}
+remediation_register_tb <-
+
+  master_table_gap_register_tb %>%
+
+  dplyr::filter(
+    Gap_Type != "Complete"
+  ) %>%
+
+  dplyr::mutate(
+
+    Remediation_Category =
+
+      dplyr::case_when(
+
+        Paper_id == "432" ~
+          "Embedded_Outcome_Value",
+
+        Paper_id == "511" ~
+          "Narrative_Outcome_Extraction",
+
+        Paper_id == "538" ~
+          "Ontology_Expansion",
+
+        Paper_id == "571" ~
+          "CE_Dimension_Classification",
+
+        Paper_id %in%
+          c(
+            "439",
+            "598"
+          ) ~
+          "Outcome_Not_Reported_By_Study",
+
+        Gap_Type ==
+          "Intervention_Resolution" ~
+          "Intervention_Resolution",
+
+        Gap_Type ==
+          "Cost_Not_Reported" ~
+          "Cost_Not_Reported",
+
+        TRUE ~
+          "Other"
+
+      )
+
+  )
+```
+
+```{r}
+remediation_summary_tb <-
+
+  remediation_register_tb %>%
+
+  dplyr::count(
+
+    Remediation_Category,
+
+    sort = TRUE
+
+  )
+```
+
+```{r}
+updated_remediation_tb <-
+
+  master_table_gap_register_tb %>%
+
+  dplyr::filter(
+    Gap_Type != "Complete"
+  ) %>%
+
+  dplyr::mutate(
+
+    Remediation_Category =
+
+      dplyr::case_when(
+
+        Paper_id == "432" ~
+          "Embedded_Outcome_Value",
+
+        Paper_id == "511" ~
+          "Narrative_Outcome_Extraction",
+
+        Paper_id == "538" ~
+          "Ontology_Expansion",
+
+        Paper_id == "571" ~
+          "CE_Dimension_Classification",
+
+        Paper_id %in%
+          c(
+            "439",
+            "598"
+          ) ~
+          "Outcome_Not_Reported_By_Study",
+
+        Gap_Type ==
+          "Intervention_Resolution" ~
+          "Intervention_Resolution",
+
+        Gap_Type ==
+          "Cost_Not_Reported" ~
+          "Cost_Not_Reported",
+
+        TRUE ~
+          "Requires_Review"
+
+      ),
+
+    Remediation_Status =
+
+      dplyr::case_when(
+
+        Remediation_Category %in%
+          c(
+            "Outcome_Not_Reported_By_Study"
+          ) ~
+          "Closed",
+
+        TRUE ~
+          "Open"
+
+      ),
+
+    Recommended_Action =
+
+      dplyr::case_when(
+
+        Remediation_Category ==
+          "Embedded_Outcome_Value" ~
+          "Extract clinical outcome embedded within CE narrative",
+
+        Remediation_Category ==
+          "Narrative_Outcome_Extraction" ~
+          "Expand narrative outcome extraction grammar",
+
+        Remediation_Category ==
+          "Ontology_Expansion" ~
+          "Add outcome ontology terms and mappings",
+
+        Remediation_Category ==
+          "CE_Dimension_Classification" ~
+          "Assign CE result to extracted outcome dimension",
+
+        Remediation_Category ==
+          "Outcome_Not_Reported_By_Study" ~
+          "No extraction action required",
+
+        Remediation_Category ==
+          "Intervention_Resolution" ~
+          "Resolve intervention-comparator linkage",
+
+        Remediation_Category ==
+          "Cost_Not_Reported" ~
+          "No cost reported in source study",
+
+        TRUE ~
+          NA_character_
+
+      )
+
+  ) %>%
+
+  dplyr::select(
+
+    Paper_id,
+
+    Gap_Type,
+
+    Outcome_Measure,
+
+    Final_Result_Text,
+
+    Remediation_Category,
+
+    Remediation_Status,
+
+    Recommended_Action,
+
+    dplyr::everything()
+
+  )
+```
+
+```{r}
+updated_remediation_summary_tb <-
+
+  updated_remediation_tb %>%
+
+  dplyr::count(
+
+    Remediation_Category,
+
+    Remediation_Status,
+
+    sort = TRUE
+
+  )
+```
+
+```{r}
+release_snapshot_tb <-
+
+  tibble::tribble(
+
+    ~Metric,
+    ~Value,
+
+    "Evaluation_Units",
+    86,
+
+    "Report_Ready",
+    60,
+
+    "Readiness_Percent",
+    round(
+      100 * 60 / 86,
+      1
+    ),
+
+    "Open_Remediation_Items",
+    nrow(
+      updated_remediation_tb %>%
+        dplyr::filter(
+          Remediation_Status == "Open"
+        )
+    ),
+
+    "Closed_Literature_Limitations",
+    nrow(
+      updated_remediation_tb %>%
+        dplyr::filter(
+          Remediation_Category ==
+            "Outcome_Not_Reported_By_Study"
+        )
+    )
+
+  )
+```
+
+
+
+```{r}
+pipeline_release_snapshot_tb <-
+
+  tibble::tribble(
+
+    ~Metric,
+    ~Value,
+
+    "Evaluation_Units",
+    86,
+
+    "Report_Ready",
+    60,
+
+    "Intervention_Resolution",
+    15,
+
+    "Outcome_Value_Missing",
+    4,
+
+    "Outcome_Not_Extracted",
+    5,
+
+    "Cost_Not_Reported",
+    2,
+
+    "Readiness_Percent",
+    round(
+      100 * 60 / 86,
+      1
+    )
+
+  )
+```
+
+
+```{r}
+intervention_resolution_queue_tb <-
+
+  master_table_gap_register_tb %>%
+
+  dplyr::filter(
+    Gap_Type == "Intervention_Resolution"
+  ) %>%
+
+  dplyr::distinct(
+    Paper_id
+  )
+```
+
+
+Outcome Extraction v2
+
+Key Improvements
+- Multidimensional outcome parsing implemented
+- Outcome anchor preservation implemented
+- Ontology-driven dimension detection implemented
+- HONOS ontology added
+- PSP, RELAPSE, DALY multidimensional extraction validated
+
+Recovered Papers
+- 436
+- 449
+- 462
+- 571 (partial)
+- 622
+
+Readiness
+56 -> 60 report-ready evaluation units
+
+Remaining Remediation Categories
+- Ontology expansion
+- Narrative outcome extraction
+- CE dimension classification
+- Outcome not reported by study
+
+
 
 Result Entity Grammar
 Plain Text
