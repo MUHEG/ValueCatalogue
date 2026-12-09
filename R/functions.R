@@ -5550,61 +5550,7 @@ transform_to_expand_result_dimensions <- function(
     )
   
 }
-# transform_to_expand_secondary_statistic_blocks <- function(
-#     
-#   .data,
-#   
-#   statistic_context_col =
-#     "CE_Pre_Item_Text",
-#   
-#   secondary_context_col =
-#     "CE_Trailing_Text"
-#   
-# ) {
-#   
-#   statistic_context_col <-
-#     rlang::ensym(
-#       statistic_context_col
-#     )
-#   
-#   secondary_context_col <-
-#     rlang::ensym(
-#       secondary_context_col
-#     )
-#   
-#   primary_tb <-
-#     
-#     .data
-#   
-#   secondary_tb <-
-#     
-#     .data %>%
-#     
-#     dplyr::filter(
-#       
-#       !is.na(
-#         !!secondary_context_col
-#       )
-#       
-#     ) %>%
-#     
-#     dplyr::mutate(
-#       
-#       !!statistic_context_col :=
-#         
-#         !!secondary_context_col
-#       
-#     )
-#   
-#   dplyr::bind_rows(
-#     
-#     primary_tb,
-#     
-#     secondary_tb
-#     
-#   )
-#   
-# }
+
 transform_to_expand_study_perspectives <- function(
     .data,
     perspective_col = "Result_Perspective",

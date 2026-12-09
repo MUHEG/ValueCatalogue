@@ -6471,70 +6471,70 @@ outcome_linkage_eligibility_tb %>%
 ```
 
 ```{r}
-outcome_sequence_linkage_tb <-
-
-  outcome_final_tb %>%
-
-  dplyr::group_by(
-    Paper_id
-  ) %>%
-
-  dplyr::mutate(
-    Comparison_Seq =
-      dplyr::row_number()
-  ) %>%
-
-  dplyr::ungroup()
+# outcome_sequence_linkage_tb <-
+# 
+#   outcome_final_tb %>%
+# 
+#   dplyr::group_by(
+#     Paper_id
+#   ) %>%
+# 
+#   dplyr::mutate(
+#     Comparison_Seq =
+#       dplyr::row_number()
+#   ) %>%
+# 
+#   dplyr::ungroup()
 ```
 
 ```{r}
-outcome_sequence_attached_tb <-
-
-  comparison_catalogue_indexed_tb %>%
-
-  dplyr::inner_join(
-
-    outcome_sequence_linkage_tb,
-
-    by = c(
-      "Paper_id",
-      "Comparison_Seq"
-    )
-
-  )
+# outcome_sequence_attached_tb <-
+# 
+#   comparison_catalogue_indexed_tb %>%
+# 
+#   dplyr::inner_join(
+# 
+#     outcome_sequence_linkage_tb,
+# 
+#     by = c(
+#       "Paper_id",
+#       "Comparison_Seq"
+#     )
+# 
+#   )
 ```
 ```{r}
-outcome_sequence_linkage_tb <-
-
-  outcome_final_tb %>%
-
-  dplyr::group_by(
-    Paper_id
-  ) %>%
-
-  dplyr::mutate(
-    Comparison_Seq =
-      dplyr::row_number()
-  ) %>%
-
-  dplyr::ungroup()
+# outcome_sequence_linkage_tb <-
+# 
+#   outcome_final_tb %>%
+# 
+#   dplyr::group_by(
+#     Paper_id
+#   ) %>%
+# 
+#   dplyr::mutate(
+#     Comparison_Seq =
+#       dplyr::row_number()
+#   ) %>%
+# 
+#   dplyr::ungroup()
 ```
 
 ```{r}
-outcome_sequence_attached_tb <-
-
-  comparison_catalogue_indexed_tb %>%
-
-  dplyr::inner_join(
-
-    outcome_sequence_linkage_tb,
-
-    by = c(
-      "Paper_id",
-      "Comparison_Seq"
-    )
-
-  )
+# outcome_sequence_attached_tb <-
+# 
+#   comparison_catalogue_indexed_tb %>%
+# 
+#   dplyr::inner_join(
+# 
+#     outcome_sequence_linkage_tb,
+# 
+#     by = c(
+#       "Paper_id",
+#       "Comparison_Seq"
+#     )
+# 
+#   )
 ```
 
 ```{r}
@@ -6873,6 +6873,7 @@ tuple_linkage_audit_tb <-
     Paper_id
   )
 ```
+
 ```{r}
 tuple_linkage_priority_tb <-
 
@@ -6884,11 +6885,11 @@ tuple_linkage_priority_tb <-
 
       dplyr::case_when(
 
-        Paper_id %in% c(
-          "432",
-          "449"
-        ) ~
-          "Confirmed_Linkage_Failure",
+Paper_id == "449" ~
+ "Comparison_Extraction_Incomplete",
+
+Paper_id == "432" ~
+ "Outcome_Attachment_Assumption",
 
         TRUE ~
           "Requires_Source_Review"
