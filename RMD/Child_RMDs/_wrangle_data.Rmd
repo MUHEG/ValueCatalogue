@@ -42,44 +42,59 @@ processed_tb <- raw_data_ls$summary %>%
 
 ### Define ontologies
 
+#### Target grain
+```{r}
+master_grain_cols_chr <- c(
+  "Paper_id",
+  "Final_Intervention",
+  "Final_Comparator",
+  "Perspective",
+  "Time_Horizon",
+  "Outcome_Measure",
+  "Statistic_Type"
+)
+```
+```{r}
+# Costs normally vary by comparison, perspective, and time horizon
+cost_unit_cols_chr <- c(
+  "Final_Intervention",
+  "Final_Comparator",
+  "Perspective",
+  "Time_Horizon"
+)
+
+# Health outcomes normally vary by comparison and time horizon,
+# but are shared across perspectives (Healthcare vs. Societal)
+outcome_unit_cols_chr <- c(
+  "Final_Intervention",
+  "Final_Comparator",
+  "Time_Horizon"
+)
+```
+
 
 #### Cost ontology
 
 ```{r}
 cost_type_patterns_ls <- list(
-
   Total_Cost = c(
     "incremental costs (total)",
-    "incremental cost",
     "incremental costs",
-    "cost savings"
+    "incremental cost"
   ),
-
   Healthcare_Utilisation_Cost = c(
     "incremental costs (healthcare utilisation)"
   ),
-
   Intervention_Cost = c(
-    # "intervention cost"
-      "intervention cost:",
-  "intervention cost per participant"
+    "intervention cost:",
+    "intervention cost per participant"
   ),
   Cost_Saving = c(
-  "cost savings"
-), 
-Mean_Cost = c(
-  "mean cost"
-),
-
-Incremental_Cost = c(
-  "incremental cost"
-)
-  # ,
-  # 
-  # Hospitalisation_Cost = c(
-  #   "hospital cost"
-  # )
-
+    "cost savings"
+  ),
+  Mean_Cost = c(
+    "mean cost"
+  )
 )
 cost_terminator_patterns_chr <- c(
 
@@ -103,6 +118,24 @@ cost_terminator_patterns_chr <- c(
 
   "probability cost-effective"
 
+)
+# Cost sign-direction ontology
+cost_direction_patterns_ls <- list(
+  Negative = c(
+    "cost savings", "cost-saving", "cost saving",
+    "saving", "savings", "saved",
+    "lower", "less costly", "less"
+  ),
+  Positive = c(
+    "higher", "more costly", "more expensive",
+    "increase", "increased"
+  )
+)
+
+# Numeric scale multipliers
+scale_multipliers_dbl <- c(
+  billion = 1e9,
+  million = 1e6
 )
 ```
 
@@ -594,45 +627,15 @@ reconciliation_types_chr <- c(
 #### Extract costs from extended results narratives
 
 ```{r}
-cost_tb <-
-
-  raw_data_ls$extended %>%
-  
+cost_tb <- raw_data_ls$extended %>%
   dplyr::rename(Paper_id = "paper_id") %>%
-
-  dplyr::select(
-
-    Paper_id,
-
-    Results
-
-  ) %>%
-
+  dplyr::select(Paper_id, Results) %>%
   transform_to_extract_costs(
-
-    source_col =
-      Results,
-
-    cost_type_patterns_ls =
-      cost_type_patterns_ls,
-
-    cost_terminator_patterns_chr =
-      cost_terminator_patterns_chr
-
-  ) %>%
-
-  dplyr::mutate(
-
-    Is_Cost_Ratio =
-
-      validate_is_cost_ratio(
-        Cost_Text
-      )
-
-  ) %>%
-
-  dplyr::filter(
-    !Is_Cost_Ratio
+    source_col = Results,
+    cost_type_patterns_ls = cost_type_patterns_ls,
+    cost_terminator_patterns_chr = cost_terminator_patterns_chr,
+    cost_direction_patterns_ls = cost_direction_patterns_ls,
+    scale_multipliers_dbl = scale_multipliers_dbl
   )
 ```
 
@@ -1633,119 +1636,132 @@ final_normalized_tb <- final_normalized_tb %>%
   )
 ```
 
+
 ```{r}
-final_normalized_tb <-
-
-  final_normalized_tb %>%
-
-  transform_to_expand_study_perspectives(
-
-    perspective_col =
-      "Result_Perspective",
-
-    source_perspective_col =
-      "Study_Perspective",
-    
-    perspective_normalization_ls =
-      perspective_normalization_ls
-
+final_normalized_tb <- final_normalized_tb %>%
+  transform_to_resolved_perspectives(
+    result_perspective_col       = "Result_Perspective",
+    study_perspective_col        = "Study_Perspective",
+    perspective_normalization_ls = perspective_normalization_ls
+  ) %>%
+  dplyr::mutate(
+    Normalized_Perspective = Final_Perspective
   )
 ```
 
 ```{r}
-final_normalized_tb <-
-
-  final_normalized_tb %>%
-
-  dplyr::mutate(
-
-    Final_Perspective =
-
-      dplyr::coalesce(
-
-        Result_Perspective,
-
-        Study_Perspective
-
-      )
-
-  )
+# final_normalized_tb <-
+# 
+#   final_normalized_tb %>%
+# 
+#   transform_to_expand_study_perspectives(
+# 
+#     perspective_col =
+#       "Result_Perspective",
+# 
+#     source_perspective_col =
+#       "Study_Perspective",
+#     
+#     perspective_normalization_ls =
+#       perspective_normalization_ls
+# 
+#   )
 ```
 
 ```{r}
-final_normalized_tb <-
+# final_normalized_tb <-
+# 
+#   final_normalized_tb %>%
+# 
+#   dplyr::mutate(
+# 
+#     Final_Perspective =
+# 
+#       dplyr::coalesce(
+# 
+#         Result_Perspective,
+# 
+#         Study_Perspective
+# 
+#       )
+# 
+#   )
+```
 
-  final_normalized_tb %>%
-
-  dplyr::mutate(
-
-    Normalized_Perspective =
-
-      purrr::pmap_chr(
-
-        list(Final_Perspective),
-
-        function(x) {
-
-          perspectives_chr <- character()
-
-          if (
-            stringr::str_detect(
-              stringr::str_to_lower(x),
-              "health"
-            )
-          ) {
-
-            perspectives_chr <-
-              c(
-                perspectives_chr,
-                "Healthcare"
-              )
-
-          }
-
-          if (
-            stringr::str_detect(
-              stringr::str_to_lower(x),
-              "societal"
-            )
-          ) {
-
-            perspectives_chr <-
-              c(
-                perspectives_chr,
-                "Societal"
-              )
-
-          }
-
-          if (
-            stringr::str_detect(
-              stringr::str_to_lower(x),
-              "payer"
-            )
-          ) {
-
-            perspectives_chr <-
-              c(
-                perspectives_chr,
-                "Payer"
-              )
-
-          }
-
-          paste(
-            unique(
-              perspectives_chr
-            ),
-            collapse = "; "
-          )
-
-        }
-
-      )
-
-  )
+```{r}
+# final_normalized_tb <-
+# 
+#   final_normalized_tb %>%
+# 
+#   dplyr::mutate(
+# 
+#     Normalized_Perspective =
+# 
+#       purrr::pmap_chr(
+# 
+#         list(Final_Perspective),
+# 
+#         function(x) {
+# 
+#           perspectives_chr <- character()
+# 
+#           if (
+#             stringr::str_detect(
+#               stringr::str_to_lower(x),
+#               "health"
+#             )
+#           ) {
+# 
+#             perspectives_chr <-
+#               c(
+#                 perspectives_chr,
+#                 "Healthcare"
+#               )
+# 
+#           }
+# 
+#           if (
+#             stringr::str_detect(
+#               stringr::str_to_lower(x),
+#               "societal"
+#             )
+#           ) {
+# 
+#             perspectives_chr <-
+#               c(
+#                 perspectives_chr,
+#                 "Societal"
+#               )
+# 
+#           }
+# 
+#           if (
+#             stringr::str_detect(
+#               stringr::str_to_lower(x),
+#               "payer"
+#             )
+#           ) {
+# 
+#             perspectives_chr <-
+#               c(
+#                 perspectives_chr,
+#                 "Payer"
+#               )
+# 
+#           }
+# 
+#           paste(
+#             unique(
+#               perspectives_chr
+#             ),
+#             collapse = "; "
+#           )
+# 
+#         }
+# 
+#       )
+# 
+#   )
 ```
 
 ```{r}
@@ -1806,6 +1822,14 @@ final_normalized_tb <-
 ```
 
 
+```{r}
+# 1. Scale & coalesce final CE results
+final_normalized_tb <- final_normalized_tb %>%
+  transform_to_scaled_final_results(
+    scale_multipliers_dbl = scale_multipliers_dbl
+  )
+
+```
 
 
 ```{r}
@@ -3517,6 +3541,8 @@ tibble::tibble(
 
 ### Build synthesis dataset
 
+
+
 ```{r}
 economic_comparison_unit_tb <-
 
@@ -3679,40 +3705,23 @@ tibble::tibble(
 ```
 
 ```{r}
-economic_evaluation_unit_tb <-
-
-final_normalized_tb %>%
-
-dplyr::filter(
-  Statistic_Type == "ICER"
-) %>%
-
-dplyr::transmute(
-
-  Paper_id,
-
-  Evaluation_Method =
-    `Evaluation methods`,
-
-  Perspective =
-    Normalized_Perspective,
-
-  Time_Horizon,
-
-  Outcome_Measure =
-    Result_Dimension,
-
-  Statistic_Type,
-
-  Cost_Effectiveness_Value =
-    Final_Result_Value,
-
-  Cost_Effectiveness_Status =
-    Final_Result_Status,
-
-  Final_Result_Text
-
-)
+economic_evaluation_unit_tb <- final_normalized_tb %>%
+  dplyr::filter(!is.na(Statistic_Type)) %>%
+  dplyr::transmute(
+    Paper_id,
+    Evaluation_Method          = `Evaluation methods`,
+    Perspective                = Normalized_Perspective,
+    Time_Horizon,
+    Outcome_Measure            = Result_Dimension,
+    Statistic_Type,
+    Cost_Effectiveness_Value   = Final_Result_Value,
+    Cost_Effectiveness_Status  = Final_Result_Status,
+    CI_Lower_Value_Adjusted,
+    CI_Upper_Value_Adjusted,
+    CI_Lower_Status,
+    CI_Upper_Status,
+    Final_Result_Text
+  )
 ```
 
 ```{r}
@@ -3895,6 +3904,7 @@ dplyr::mutate(
 )
 ```
 
+
 ```{r}
 economic_evaluation_unit_candidate_tb <-
 
@@ -4025,42 +4035,57 @@ evaluation_unit_duplication_tb <-
   )
 ```
 
+
 ```{r}
-economic_evaluation_unit_deduplicated_tb <-
+# 2. Audit & deduplicate on target grain
+grain_conflict_audit_tb <- make_grain_conflict_audit(
+  evaluation_unit_tb = economic_evaluation_unit_tb,
+  grain_cols_chr     = master_grain_cols_chr
+)
 
-  economic_evaluation_unit_tb %>%
-
-  dplyr::distinct(
-
-    Paper_id,
-
-    Final_Intervention,
-
-    Final_Comparator,
-
-    Outcome_Measure,
-
-    Cost_Effectiveness_Status,
-
-    Cost_Effectiveness_Value,
-
-    .keep_all = TRUE
-
+economic_evaluation_unit_deduplicated_tb <- economic_evaluation_unit_tb %>%
+  transform_to_deduplicated_units(
+    grain_cols_chr = master_grain_cols_chr
   )
 ```
 
+
 ```{r}
-economic_evaluation_unit_deduplicated_tb <-
+# economic_evaluation_unit_deduplicated_tb <-
+# 
+#   economic_evaluation_unit_tb %>%
+# 
+#   dplyr::distinct(
+# 
+#     Paper_id,
+# 
+#     Final_Intervention,
+# 
+#     Final_Comparator,
+# 
+#     Outcome_Measure,
+# 
+#     Cost_Effectiveness_Status,
+# 
+#     Cost_Effectiveness_Value,
+# 
+#     .keep_all = TRUE
+# 
+#   )
+```
 
-  economic_evaluation_unit_deduplicated_tb %>%
-
-  dplyr::mutate(
-
-    Comparison_Provenance =
-
-      "Reported"
-
-  )
+```{r}
+# economic_evaluation_unit_deduplicated_tb <-
+# 
+#   economic_evaluation_unit_deduplicated_tb %>%
+# 
+#   dplyr::mutate(
+# 
+#     Comparison_Provenance =
+# 
+#       "Reported"
+# 
+#   )
 ```
 
 ```{r}
@@ -6084,7 +6109,6 @@ cost_sequence_attached_tb <-
   )
 ```
 
-
 ```{r}
 cost_selection_default_tb <-
 
@@ -6118,110 +6142,147 @@ cost_attachment_tb <-
 
   )
 ```
+
 ```{r}
-cost_join_validation_tb <-
+# 3. Attach costs (sequence-linked first, then guarded paper-level default)
+cost_join_validation_tb <- economic_evaluation_unit_deduplicated_tb %>%
+  transform_to_attached_costs(
+    cost_sequence_attached_tb = cost_sequence_attached_tb,
+    cost_selection_default_tb = cost_selection_tb,
+    cost_unit_cols_chr        = cost_unit_cols_chr
+  )
 
-  economic_evaluation_unit_deduplicated_tb %>%
 
+```
+
+```{r}
+# cost_join_validation_tb <-
+# 
+#   economic_evaluation_unit_deduplicated_tb %>%
+# 
+#   dplyr::left_join(
+# 
+#     cost_attachment_tb,
+# 
+#     by = c(
+# 
+#       "Paper_id",
+# 
+#       "Final_Intervention" =
+#         "Comparison_Intervention_Label",
+# 
+#       "Final_Comparator" =
+#         "Comparison_Comparator_Label"
+# 
+#     )
+# 
+#   )
+```
+
+
+```{r}
+# 4. Attach outcomes (guarded 1:1 per comparison + time horizon)
+comparison_results_master_candidate_tb <- cost_join_validation_tb %>%
+  transform_to_attached_outcomes(
+    outcome_final_tb      = outcome_final_tb,
+    outcome_unit_cols_chr = outcome_unit_cols_chr
+  ) %>%
   dplyr::left_join(
-
-    cost_attachment_tb,
-
-    by = c(
-
-      "Paper_id",
-
-      "Final_Intervention" =
-        "Comparison_Intervention_Label",
-
-      "Final_Comparator" =
-        "Comparison_Comparator_Label"
-
+    comparison_results_joinability_tb %>%
+      dplyr::select(Paper_id, Joinability),
+    by = "Paper_id"
+  ) %>%
+  dplyr::mutate(
+    Economic_Tuple_Completeness = dplyr::case_when(
+      Joinability == "Intervention_Resolution_Required" ~ "Requires_Intervention_Resolution",
+      !is.na(Incremental_Cost) & !is.na(Incremental_Outcome) ~ "Complete",
+      !is.na(Incremental_Cost) &  is.na(Incremental_Outcome) ~ "Cost_And_CE_Only",
+       is.na(Incremental_Cost) & !is.na(Incremental_Outcome) ~ "Outcome_And_CE_Only",
+      TRUE ~ "Cost_Effectiveness_Only"
     )
-
   )
 ```
 
 
 
 ```{r}
-comparison_results_master_candidate_tb <-
- cost_join_validation_tb %>%
- dplyr::left_join(
-   outcome_final_tb %>%
-     dplyr::rename(
-       Outcome_Measure = Outcome_Dimension,
-       Incremental_Outcome = Outcome_Value
-     ),
-   by = c(
-     "Paper_id",
-     "Outcome_Measure"
-   )
- ) %>%
- dplyr::left_join(
-   comparison_results_joinability_tb %>%
-     dplyr::select(
-       Paper_id,
-       Joinability
-     ),
-   by = "Paper_id"
- )
+# comparison_results_master_candidate_tb <-
+#  cost_join_validation_tb %>%
+#  dplyr::left_join(
+#    outcome_final_tb %>%
+#      dplyr::rename(
+#        Outcome_Measure = Outcome_Dimension,
+#        Incremental_Outcome = Outcome_Value
+#      ),
+#    by = c(
+#      "Paper_id",
+#      "Outcome_Measure"
+#    )
+#  ) %>%
+#  dplyr::left_join(
+#    comparison_results_joinability_tb %>%
+#      dplyr::select(
+#        Paper_id,
+#        Joinability
+#      ),
+#    by = "Paper_id"
+#  )
 ```
 ```{r}
-comparison_results_master_candidate_tb <-
-
-  comparison_results_master_candidate_tb %>%
-
-  dplyr::mutate(
-
-    Economic_Tuple_Completeness =
-
-      dplyr::case_when(
-
-        Joinability ==
-          "Intervention_Resolution_Required" ~
-          "Requires_Intervention_Resolution",
-
-        !is.na(Incremental_Cost) &
-        !is.na(Incremental_Outcome) ~
-          "Complete",
-
-        !is.na(Incremental_Cost) &
-        is.na(Incremental_Outcome) ~
-          "Cost_And_CE_Only",
-
-        is.na(Incremental_Cost) &
-        !is.na(Incremental_Outcome) ~
-          "Outcome_And_CE_Only",
-
-        TRUE ~
-          "Cost_Effectiveness_Only"
-
-      )
-
-  )
+# comparison_results_master_candidate_tb <-
+# 
+#   comparison_results_master_candidate_tb %>%
+# 
+#   dplyr::mutate(
+# 
+#     Economic_Tuple_Completeness =
+# 
+#       dplyr::case_when(
+# 
+#         Joinability ==
+#           "Intervention_Resolution_Required" ~
+#           "Requires_Intervention_Resolution",
+# 
+#         !is.na(Incremental_Cost) &
+#         !is.na(Incremental_Outcome) ~
+#           "Complete",
+# 
+#         !is.na(Incremental_Cost) &
+#         is.na(Incremental_Outcome) ~
+#           "Cost_And_CE_Only",
+# 
+#         is.na(Incremental_Cost) &
+#         !is.na(Incremental_Outcome) ~
+#           "Outcome_And_CE_Only",
+# 
+#         TRUE ~
+#           "Cost_Effectiveness_Only"
+# 
+#       )
+# 
+#   )
 ```
 
 ```{r}
-comparison_results_master_candidate_tb <-
-
-  comparison_results_master_candidate_tb %>%
-
-  dplyr::mutate(
-
-    Outcome_Attachment_Method =
-
-      dplyr::case_when(
-
-        Paper_id == "449" ~
-          "Requires_Comparison_Outcome_Extraction",
-
-        TRUE ~
-          "Broadcast"
-
-      )
-
-  )
+# comparison_results_master_candidate_tb <-
+# 
+#   comparison_results_master_candidate_tb %>%
+# 
+#   dplyr::mutate(
+# 
+#     Outcome_Attachment_Method =
+# 
+#       dplyr::case_when(
+# 
+#         Paper_id == "449" ~
+#           "Requires_Comparison_Outcome_Extraction",
+# 
+#         TRUE ~
+#           "Broadcast"
+# 
+#       )
+# 
+#   )
 ```
 
 ```{r}
@@ -6668,97 +6729,259 @@ master_table_readiness_tb <-
   )
 ```
 
-
 ```{r}
-reporting_master_tb <-
+# 4. Assemble and validate final master table
+paper_metadata_tb <- make_paper_metadata_tb(
+  extended_tb = raw_data_ls$extended,
+  summary_tb  = raw_data_ls$summary
+)
 
-  comparison_results_master_candidate_tb %>%
+reporting_master_tb <- make_reporting_master_tb(
+  master_candidate_tb = comparison_results_master_candidate_tb,
+  paper_metadata_tb   = paper_metadata_tb,
+  grain_cols_chr      = master_grain_cols_chr
+)
 
-  dplyr::filter(
-    Economic_Tuple_Completeness == "Complete"
-  ) %>%
 
-  dplyr::transmute(
-
-    Paper_id,
-
-    Final_Intervention,
-
-    Final_Comparator,
-
-    Evaluation_Method,
-
-    Perspective,
-
-    Time_Horizon,
-
-    Outcome_Measure,
-
-    Incremental_Cost,
-
-    Incremental_Cost_Type,
-
-    Incremental_Outcome,
-
-    Cost_Effectiveness_Status,
-
-    Cost_Effectiveness_Value,
-
-    Final_Result_Text,
-
-    Evaluation_Assembly_Mode,
-
-    Comparison_Provenance
-
-  ) %>%
-
-  dplyr::arrange(
-
-    Paper_id,
-
-    Outcome_Measure,
-
-    Perspective
-
-  )
 ```
 
 ```{r}
-reporting_master_tb <-
+# 1. Run structural & plausibility validation
+validation_summary_tb <- validate_master_table(
+  master_tb      = reporting_master_tb,
+  grain_cols_chr = master_grain_cols_chr
+)
 
-  reporting_master_tb %>%
 
+```
+
+
+```{r}
+# 1. Backfill master table uncertainty bounds where missing
+master_ci_tb <- transform_master_uncertainty_bounds(reporting_master_tb)
+
+# 2. If you also resolved source choices, inspect the post-reconciliation table too
+remaining_na_ci_tb <- master_ci_tb %>%
+  dplyr::filter(is.na(.data$CE_CI_Lower_Status))
+
+
+```
+
+```{r}
+# Count how many rows remain and see which papers they belong to
+remaining_na_ci_tb %>%
+  dplyr::count(.data$Paper_id, .data$Cost_Effectiveness_Status, sort = TRUE)
+
+# 3. Collapse Final_Result_Text into a structural "shape" to spot unparsed formats quickly
+remaining_na_ci_tb %>%
   dplyr::mutate(
+    text_shape_chr = .data$Final_Result_Text %>%
+      stringr::str_replace_all("A?\\$\\s*\\d[\\d,.]*\\s*(?:billion|million|b|m|k)?", "<CURR_NUM>") %>%
+      stringr::str_replace_all("\\b\\d[\\d,.]*\\s*%\\b", "<PCT>") %>%
+      stringr::str_replace_all("\\b\\d[\\d,.]*\\b", "<NUM>") %>%
+      stringr::str_squish()
+  ) %>%
+  dplyr::count(.data$text_shape_chr, sort = TRUE) %>%
+  print(n = 25)
+```
+```{r}
+remaining_na_ci_tb %>%
+  dplyr::mutate(
+    text_shape_chr = .data$Final_Result_Text %>%
+      stringr::str_replace_all("A?\\$\\s*\\d[\\d,.]*\\s*(?:billion|million|b|m|k)?", "<CURR_NUM>") %>%
+      stringr::str_replace_all("\\b\\d[\\d,.]*\\s*%\\b", "<PCT>") %>%
+      stringr::str_replace_all("\\b\\d[\\d,.]*\\b", "<NUM>") %>%
+      stringr::str_squish()
+  ) %>%
+  dplyr::group_by(.data$text_shape_chr) %>%
+  dplyr::slice_head(n = 2L) %>%
+  dplyr::ungroup() %>%
+  dplyr::select(
+    "Paper_id",
+    "Perspective",
+    "Time_Horizon",
+    "Cost_Effectiveness_Status",
+    "text_shape_chr",
+    "Final_Result_Text"
+  ) %>%
+  print(n = 30, width = Inf)
+```
 
-    Evaluation_Method_Normalized =
+```{r}
+ext_ce_tb <- get_ce_results_from_extended_tb(
+  extended_tb = raw_data_ls$extended
+)
 
-      purrr::map_chr(
+ce_source_audit_tb <- make_ce_source_comparison_tb(
+  master_tb      = reporting_master_tb,
+  extended_ce_tb = ext_ce_tb
+)
+```
 
-        Evaluation_Method,
 
-        function(x) {
-
-          x %>%
-
-            stringr::str_split(
-              ";\\s*"
-            ) %>%
-
-            unlist() %>%
-
-            unique() %>%
-
-            sort() %>%
-
-            paste(
-              collapse = "; "
-            )
-
-        }
-
-      )
-
+```{r}
+ce_source_audit_tb %>%
+  dplyr::filter(is.na(.data$CE_CI_Lower_Status) & !is.na(.data$Ext_CI_Lower_Status)) %>%
+  dplyr::select(
+    "Paper_id",
+    "Perspective",
+    "Time_Horizon",
+    "Cost_Effectiveness_Status",
+    "Ext_CI_Lower_Status",
+    "Ext_CI_Upper_Status",
+    "Ext_CE_Text"
   )
+```
+
+
+
+```{r}
+
+
+warning_candidates_tb <- make_warning_flagged_candidates_tb(
+  master_tb        = reporting_master_tb,
+  validation_tb    = validation_summary_tb,
+  ce_comparison_tb = ce_source_audit_tb
+)
+
+
+```
+
+```{r}
+# Inspect flagged warning rows + extended CE matches before creating overrides
+print(warning_candidates_tb)
+```
+
+```{r}
+ce_source_overrides_tb <- NULL # Default
+
+# Option A: Filter warning_candidates_tb to the rows you want to override
+# ce_source_overrides_tb <- warning_candidates_tb %>%
+#   dplyr::filter(Paper_id == "431", Time_Horizon == "1-year") %>%
+#   dplyr::transmute(
+#     Paper_id,
+#     Perspective,
+#     Time_Horizon,
+#     Final_Intervention,
+#     Final_Comparator,
+#     Chosen_Source = "extended"
+#   )
+
+# Option B: Or write explicit overrides only after inspecting warning_candidates_tb
+ce_source_overrides_tb <- tibble::tribble(
+  ~Paper_id, ~Perspective, ~Time_Horizon, ~Final_Intervention, ~Final_Comparator, ~Chosen_Source,
+  "431",     NA_character_, "1-year",     NA_character_,       NA_character_,      "extended"
+)
+```
+
+
+
+```{r}
+# Create ce_source_overrides_tb only for the flagged candidates you choose to override
+reporting_master_reconciled_tb <- transform_to_chosen_ce_source(
+  master_tb           = reporting_master_tb,
+  ce_comparison_tb    = ce_source_audit_tb,
+  default_source_chr  = "summary",
+  source_overrides_tb = ce_source_overrides_tb
+)
+```
+
+
+
+
+
+
+
+```{r}
+# reporting_master_tb <-
+# 
+#   comparison_results_master_candidate_tb %>%
+# 
+#   dplyr::filter(
+#     Economic_Tuple_Completeness == "Complete"
+#   ) %>%
+# 
+#   dplyr::transmute(
+# 
+#     Paper_id,
+# 
+#     Final_Intervention,
+# 
+#     Final_Comparator,
+# 
+#     Evaluation_Method,
+# 
+#     Perspective,
+# 
+#     Time_Horizon,
+# 
+#     Outcome_Measure,
+# 
+#     Incremental_Cost,
+# 
+#     Incremental_Cost_Type,
+# 
+#     Incremental_Outcome,
+# 
+#     Cost_Effectiveness_Status,
+# 
+#     Cost_Effectiveness_Value,
+# 
+#     Final_Result_Text,
+# 
+#     Evaluation_Assembly_Mode,
+# 
+#     Comparison_Provenance
+# 
+#   ) %>%
+# 
+#   dplyr::arrange(
+# 
+#     Paper_id,
+# 
+#     Outcome_Measure,
+# 
+#     Perspective
+# 
+#   )
+```
+
+```{r}
+# reporting_master_tb <-
+# 
+#   reporting_master_tb %>%
+# 
+#   dplyr::mutate(
+# 
+#     Evaluation_Method_Normalized =
+# 
+#       purrr::map_chr(
+# 
+#         Evaluation_Method,
+# 
+#         function(x) {
+# 
+#           x %>%
+# 
+#             stringr::str_split(
+#               ";\\s*"
+#             ) %>%
+# 
+#             unlist() %>%
+# 
+#             unique() %>%
+# 
+#             sort() %>%
+# 
+#             paste(
+#               collapse = "; "
+#             )
+# 
+#         }
+# 
+#       )
+# 
+#   )
 ```
 
 
@@ -6766,7 +6989,7 @@ reporting_master_tb <-
 ```{r}
 reporting_profile_tb <-
 
-  reporting_master_tb %>%
+  reporting_master_reconciled_tb %>%
 
   dplyr::summarise(
 
@@ -6835,7 +7058,7 @@ tuple_attachment_risk_tb <-
 ```{r}
 tuple_linkage_audit_tb <-
 
-  reporting_master_tb %>%
+  reporting_master_reconciled_tb %>%
 
   dplyr::filter(
     Paper_id %in% c(
@@ -6956,7 +7179,7 @@ tuple_validity_tb <-
 ```{r}
 tuple_linkage_review_tb <-
 
-  reporting_master_tb %>%
+  reporting_master_reconciled_tb %>%
 
   dplyr::filter(
     Paper_id %in% c(
