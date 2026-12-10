@@ -6730,7 +6730,7 @@ master_table_readiness_tb <-
 ```
 
 ```{r}
-# 4. Assemble and validate final master table
+# Assemble and validate final master table
 paper_metadata_tb <- make_paper_metadata_tb(
   extended_tb = raw_data_ls$extended,
   summary_tb  = raw_data_ls$summary
@@ -6741,8 +6741,6 @@ reporting_master_tb <- make_reporting_master_tb(
   paper_metadata_tb   = paper_metadata_tb,
   grain_cols_chr      = master_grain_cols_chr
 )
-
-
 ```
 
 ```{r}
@@ -6751,238 +6749,174 @@ validation_summary_tb <- validate_master_table(
   master_tb      = reporting_master_tb,
   grain_cols_chr = master_grain_cols_chr
 )
+```
+```{r}
+ext_cost_out_tb <- get_cost_outcome_results_from_extended_tb(
+  extended_tb = raw_data_ls$extended,
+  cost_priority_chr = "total_first"
+)
+```
 
+```{r}
+master_ci_tb <- reporting_master_tb %>%
+  transform_master_uncertainty_bounds() %>%
+  transform_cost_outcome_uncertainty_bounds() %>%
+  transform_master_with_ext_cost_outcome_ci(ext_cost_outcome_tb = ext_cost_out_tb)
+```
 
+```{r}
+visual_review_tb <- make_extracted_vs_source_tb(
+  master_tb           = master_ci_tb,
+  ext_cost_outcome_tb = ext_cost_out_tb
+)
+```
+
+```{r}
+# Inspect all 2_Outcome rows across the pilot
+visual_review_tb %>%
+  dplyr::filter(.data$Metric == "2_Outcome") %>%
+  dplyr::select("Paper_id", "Context", "Extracted", "Source_Text") %>%
+  print(n = Inf, width = Inf)
 ```
 
 
 ```{r}
-# 1. Backfill master table uncertainty bounds where missing
-master_ci_tb <- transform_master_uncertainty_bounds(reporting_master_tb)
+qa_audit_tb <- make_ci_qa_audit_tb(
+  master_tb           = master_ci_tb,
+  ext_cost_outcome_tb = ext_cost_out_tb,
+  extended_tb         = raw_data_ls$extended
+)
 
-# 2. If you also resolved source choices, inspect the post-reconciliation table too
-remaining_na_ci_tb <- master_ci_tb %>%
-  dplyr::filter(is.na(.data$CE_CI_Lower_Status))
+
 
 
 ```
-
 ```{r}
-# Count how many rows remain and see which papers they belong to
-remaining_na_ci_tb %>%
-  dplyr::count(.data$Paper_id, .data$Cost_Effectiveness_Status, sort = TRUE)
-
-# 3. Collapse Final_Result_Text into a structural "shape" to spot unparsed formats quickly
-remaining_na_ci_tb %>%
-  dplyr::mutate(
-    text_shape_chr = .data$Final_Result_Text %>%
-      stringr::str_replace_all("A?\\$\\s*\\d[\\d,.]*\\s*(?:billion|million|b|m|k)?", "<CURR_NUM>") %>%
-      stringr::str_replace_all("\\b\\d[\\d,.]*\\s*%\\b", "<PCT>") %>%
-      stringr::str_replace_all("\\b\\d[\\d,.]*\\b", "<NUM>") %>%
-      stringr::str_squish()
-  ) %>%
-  dplyr::count(.data$text_shape_chr, sort = TRUE) %>%
-  print(n = 25)
+# 1. Print all flagged rows (asymmetric bounds, inverted bounds, point outside CI / scale mismatch)
+qa_audit_tb %>%
+  dplyr::filter(!is.na(.data$QA_Flags)) %>%
+  dplyr::select(-dplyr::any_of("Raw_Extended_Results")) %>%
+  print(n = Inf, width = Inf)
 ```
+
 ```{r}
-remaining_na_ci_tb %>%
-  dplyr::mutate(
-    text_shape_chr = .data$Final_Result_Text %>%
-      stringr::str_replace_all("A?\\$\\s*\\d[\\d,.]*\\s*(?:billion|million|b|m|k)?", "<CURR_NUM>") %>%
-      stringr::str_replace_all("\\b\\d[\\d,.]*\\s*%\\b", "<PCT>") %>%
-      stringr::str_replace_all("\\b\\d[\\d,.]*\\b", "<NUM>") %>%
-      stringr::str_squish()
-  ) %>%
-  dplyr::group_by(.data$text_shape_chr) %>%
-  dplyr::slice_head(n = 2L) %>%
-  dplyr::ungroup() %>%
+# 2. Open full side-by-side table in RStudio Data Viewer
+# View(qa_audit_tb)
+
+# 3. Optional: Searchable HTML viewer with wrapped text in RStudio Viewer pane
+if (requireNamespace("DT", quietly = TRUE)) {
+  DT::datatable(
+    qa_audit_tb %>% dplyr::select(-dplyr::any_of("Raw_Extended_Results")),
+    filter = "top",
+    options = list(pageLength = 15, scrollX = TRUE, autoWidth = TRUE)
+  )
+}
+```
+
+
+```{r}
+# Check updated status counts
+master_ci_tb %>%
   dplyr::select(
-    "Paper_id",
-    "Perspective",
-    "Time_Horizon",
-    "Cost_Effectiveness_Status",
-    "text_shape_chr",
-    "Final_Result_Text"
+    "CE_CI_Lower_Status", "CE_CI_Upper_Status",
+    "Cost_CI_Lower_Status", "Cost_CI_Upper_Status",
+    "Outcome_CI_Lower_Status", "Outcome_CI_Upper_Status"
   ) %>%
-  print(n = 30, width = Inf)
+  tidyr::pivot_longer(dplyr::everything(), names_to = "col", values_to = "status") %>%
+  dplyr::count(.data$col, .data$status, sort = TRUE)
 ```
 
 ```{r}
+visual_review_tb <- make_extracted_vs_source_tb(
+  master_tb           = master_ci_tb,
+  ext_cost_outcome_tb = ext_cost_out_tb
+)
+visual_review_tb <- visual_review_tb %>% 
+  dplyr::left_join( raw_data_ls$extended %>% 
+                      dplyr::rename(Paper_id=paper_id) %>% 
+                      dplyr::select(c(Paper_id, Results)))
+# 1. Interactive searchable/filterable table in RStudio Viewer pane
+if (requireNamespace("DT", quietly = TRUE)) {
+  DT::datatable(
+    visual_review_tb,
+    filter = "top",
+    rownames = FALSE,
+    options = list(
+      pageLength = 25,
+      autoWidth = TRUE,
+      columnDefs = list(
+        list(width = "160px", targets = c(1, 2)),
+        list(width = "180px", targets = 4),
+        list(width = "380px", targets = 5)
+      )
+    )
+  )
+} else {
+  View(visual_review_tb)
+}
+```
+
+
+```{r}
+# 2. Quick console check of all rows with extracted CIs
+visual_review_tb %>%
+  dplyr::filter(.data$CI_Status == "Extracted CI") %>%
+  dplyr::select("Paper_id", "Metric", "Extracted", "Source_Text") %>%
+  print(n = 60, width = Inf)
+```
+
+```{r}
+# 2. Backfill uncertainty bounds from result text
+master_ci_tb <- reporting_master_tb %>%
+  transform_master_uncertainty_bounds() %>%
+  transform_cost_outcome_uncertainty_bounds()
+```
+
+
+```{r}
+# Extract extended CE results and compare against master
 ext_ce_tb <- get_ce_results_from_extended_tb(
   extended_tb = raw_data_ls$extended
 )
+```
 
+```{r}
 ce_source_audit_tb <- make_ce_source_comparison_tb(
-  master_tb      = reporting_master_tb,
+  master_tb      = master_ci_tb,
   extended_ce_tb = ext_ce_tb
 )
 ```
 
-
 ```{r}
-ce_source_audit_tb %>%
-  dplyr::filter(is.na(.data$CE_CI_Lower_Status) & !is.na(.data$Ext_CI_Lower_Status)) %>%
-  dplyr::select(
-    "Paper_id",
-    "Perspective",
-    "Time_Horizon",
-    "Cost_Effectiveness_Status",
-    "Ext_CI_Lower_Status",
-    "Ext_CI_Upper_Status",
-    "Ext_CE_Text"
-  )
-```
-
-
-
-```{r}
-
-
 warning_candidates_tb <- make_warning_flagged_candidates_tb(
-  master_tb        = reporting_master_tb,
+  master_tb        = master_ci_tb,
   validation_tb    = validation_summary_tb,
   ce_comparison_tb = ce_source_audit_tb
 )
-
-
-```
-
-```{r}
-# Inspect flagged warning rows + extended CE matches before creating overrides
-print(warning_candidates_tb)
 ```
 
 ```{r}
 ce_source_overrides_tb <- NULL # Default
-
-# Option A: Filter warning_candidates_tb to the rows you want to override
-# ce_source_overrides_tb <- warning_candidates_tb %>%
-#   dplyr::filter(Paper_id == "431", Time_Horizon == "1-year") %>%
-#   dplyr::transmute(
-#     Paper_id,
-#     Perspective,
-#     Time_Horizon,
-#     Final_Intervention,
-#     Final_Comparator,
-#     Chosen_Source = "extended"
-#   )
-
-# Option B: Or write explicit overrides only after inspecting warning_candidates_tb
 ce_source_overrides_tb <- tibble::tribble(
   ~Paper_id, ~Perspective, ~Time_Horizon, ~Final_Intervention, ~Final_Comparator, ~Chosen_Source,
   "431",     NA_character_, "1-year",     NA_character_,       NA_character_,      "extended"
 )
 ```
 
-
-
 ```{r}
-# Create ce_source_overrides_tb only for the flagged candidates you choose to override
 reporting_master_reconciled_tb <- transform_to_chosen_ce_source(
-  master_tb           = reporting_master_tb,
+  master_tb           = master_ci_tb,
   ce_comparison_tb    = ce_source_audit_tb,
   default_source_chr  = "summary",
   source_overrides_tb = ce_source_overrides_tb
 )
 ```
 
-
-
-
-
-
-
 ```{r}
-# reporting_master_tb <-
-# 
-#   comparison_results_master_candidate_tb %>%
-# 
-#   dplyr::filter(
-#     Economic_Tuple_Completeness == "Complete"
-#   ) %>%
-# 
-#   dplyr::transmute(
-# 
-#     Paper_id,
-# 
-#     Final_Intervention,
-# 
-#     Final_Comparator,
-# 
-#     Evaluation_Method,
-# 
-#     Perspective,
-# 
-#     Time_Horizon,
-# 
-#     Outcome_Measure,
-# 
-#     Incremental_Cost,
-# 
-#     Incremental_Cost_Type,
-# 
-#     Incremental_Outcome,
-# 
-#     Cost_Effectiveness_Status,
-# 
-#     Cost_Effectiveness_Value,
-# 
-#     Final_Result_Text,
-# 
-#     Evaluation_Assembly_Mode,
-# 
-#     Comparison_Provenance
-# 
-#   ) %>%
-# 
-#   dplyr::arrange(
-# 
-#     Paper_id,
-# 
-#     Outcome_Measure,
-# 
-#     Perspective
-# 
-#   )
+# Lightweight pipeline sanity check (safe in batch & interactive runs)
+stopifnot(nrow(reporting_master_reconciled_tb) == nrow(master_ci_tb))
 ```
 
-```{r}
-# reporting_master_tb <-
-# 
-#   reporting_master_tb %>%
-# 
-#   dplyr::mutate(
-# 
-#     Evaluation_Method_Normalized =
-# 
-#       purrr::map_chr(
-# 
-#         Evaluation_Method,
-# 
-#         function(x) {
-# 
-#           x %>%
-# 
-#             stringr::str_split(
-#               ";\\s*"
-#             ) %>%
-# 
-#             unlist() %>%
-# 
-#             unique() %>%
-# 
-#             sort() %>%
-# 
-#             paste(
-#               collapse = "; "
-#             )
-# 
-#         }
-# 
-#       )
-# 
-#   )
-```
 
 
 
