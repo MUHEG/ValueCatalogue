@@ -1650,121 +1650,6 @@ final_normalized_tb <- final_normalized_tb %>%
 ```
 
 ```{r}
-# final_normalized_tb <-
-# 
-#   final_normalized_tb %>%
-# 
-#   transform_to_expand_study_perspectives(
-# 
-#     perspective_col =
-#       "Result_Perspective",
-# 
-#     source_perspective_col =
-#       "Study_Perspective",
-#     
-#     perspective_normalization_ls =
-#       perspective_normalization_ls
-# 
-#   )
-```
-
-```{r}
-# final_normalized_tb <-
-# 
-#   final_normalized_tb %>%
-# 
-#   dplyr::mutate(
-# 
-#     Final_Perspective =
-# 
-#       dplyr::coalesce(
-# 
-#         Result_Perspective,
-# 
-#         Study_Perspective
-# 
-#       )
-# 
-#   )
-```
-
-```{r}
-# final_normalized_tb <-
-# 
-#   final_normalized_tb %>%
-# 
-#   dplyr::mutate(
-# 
-#     Normalized_Perspective =
-# 
-#       purrr::pmap_chr(
-# 
-#         list(Final_Perspective),
-# 
-#         function(x) {
-# 
-#           perspectives_chr <- character()
-# 
-#           if (
-#             stringr::str_detect(
-#               stringr::str_to_lower(x),
-#               "health"
-#             )
-#           ) {
-# 
-#             perspectives_chr <-
-#               c(
-#                 perspectives_chr,
-#                 "Healthcare"
-#               )
-# 
-#           }
-# 
-#           if (
-#             stringr::str_detect(
-#               stringr::str_to_lower(x),
-#               "societal"
-#             )
-#           ) {
-# 
-#             perspectives_chr <-
-#               c(
-#                 perspectives_chr,
-#                 "Societal"
-#               )
-# 
-#           }
-# 
-#           if (
-#             stringr::str_detect(
-#               stringr::str_to_lower(x),
-#               "payer"
-#             )
-#           ) {
-# 
-#             perspectives_chr <-
-#               c(
-#                 perspectives_chr,
-#                 "Payer"
-#               )
-# 
-#           }
-# 
-#           paste(
-#             unique(
-#               perspectives_chr
-#             ),
-#             collapse = "; "
-#           )
-# 
-#         }
-# 
-#       )
-# 
-#   )
-```
-
-```{r}
 final_normalized_tb <- final_normalized_tb %>%
 
   dplyr::mutate(
@@ -1901,9 +1786,6 @@ validate_paper_statistic_blocks(
 validate_result_entity_grammar(
   comparison_result_candidate_tb
 )
-# validate_pipeline_regression(
-#   final_normalized_tb
-# )
 ```
 
 
@@ -1977,7 +1859,6 @@ dplyr::arrange(
   Difference
 )
 ```
-
 
 
 ```{r}
@@ -6155,29 +6036,7 @@ cost_join_validation_tb <- economic_evaluation_unit_deduplicated_tb %>%
 
 ```
 
-```{r}
-# cost_join_validation_tb <-
-# 
-#   economic_evaluation_unit_deduplicated_tb %>%
-# 
-#   dplyr::left_join(
-# 
-#     cost_attachment_tb,
-# 
-#     by = c(
-# 
-#       "Paper_id",
-# 
-#       "Final_Intervention" =
-#         "Comparison_Intervention_Label",
-# 
-#       "Final_Comparator" =
-#         "Comparison_Comparator_Label"
-# 
-#     )
-# 
-#   )
-```
+
 
 
 ```{r}
@@ -6205,85 +6064,6 @@ comparison_results_master_candidate_tb <- cost_join_validation_tb %>%
 
 
 
-```{r}
-# comparison_results_master_candidate_tb <-
-#  cost_join_validation_tb %>%
-#  dplyr::left_join(
-#    outcome_final_tb %>%
-#      dplyr::rename(
-#        Outcome_Measure = Outcome_Dimension,
-#        Incremental_Outcome = Outcome_Value
-#      ),
-#    by = c(
-#      "Paper_id",
-#      "Outcome_Measure"
-#    )
-#  ) %>%
-#  dplyr::left_join(
-#    comparison_results_joinability_tb %>%
-#      dplyr::select(
-#        Paper_id,
-#        Joinability
-#      ),
-#    by = "Paper_id"
-#  )
-```
-```{r}
-# comparison_results_master_candidate_tb <-
-# 
-#   comparison_results_master_candidate_tb %>%
-# 
-#   dplyr::mutate(
-# 
-#     Economic_Tuple_Completeness =
-# 
-#       dplyr::case_when(
-# 
-#         Joinability ==
-#           "Intervention_Resolution_Required" ~
-#           "Requires_Intervention_Resolution",
-# 
-#         !is.na(Incremental_Cost) &
-#         !is.na(Incremental_Outcome) ~
-#           "Complete",
-# 
-#         !is.na(Incremental_Cost) &
-#         is.na(Incremental_Outcome) ~
-#           "Cost_And_CE_Only",
-# 
-#         is.na(Incremental_Cost) &
-#         !is.na(Incremental_Outcome) ~
-#           "Outcome_And_CE_Only",
-# 
-#         TRUE ~
-#           "Cost_Effectiveness_Only"
-# 
-#       )
-# 
-#   )
-```
-
-```{r}
-# comparison_results_master_candidate_tb <-
-# 
-#   comparison_results_master_candidate_tb %>%
-# 
-#   dplyr::mutate(
-# 
-#     Outcome_Attachment_Method =
-# 
-#       dplyr::case_when(
-# 
-#         Paper_id == "449" ~
-#           "Requires_Comparison_Outcome_Extraction",
-# 
-#         TRUE ~
-#           "Broadcast"
-# 
-#       )
-# 
-#   )
-```
 
 ```{r}
 comparison_coverage_tb <-
@@ -6532,73 +6312,6 @@ outcome_linkage_eligibility_tb %>%
 ```
 
 ```{r}
-# outcome_sequence_linkage_tb <-
-# 
-#   outcome_final_tb %>%
-# 
-#   dplyr::group_by(
-#     Paper_id
-#   ) %>%
-# 
-#   dplyr::mutate(
-#     Comparison_Seq =
-#       dplyr::row_number()
-#   ) %>%
-# 
-#   dplyr::ungroup()
-```
-
-```{r}
-# outcome_sequence_attached_tb <-
-# 
-#   comparison_catalogue_indexed_tb %>%
-# 
-#   dplyr::inner_join(
-# 
-#     outcome_sequence_linkage_tb,
-# 
-#     by = c(
-#       "Paper_id",
-#       "Comparison_Seq"
-#     )
-# 
-#   )
-```
-```{r}
-# outcome_sequence_linkage_tb <-
-# 
-#   outcome_final_tb %>%
-# 
-#   dplyr::group_by(
-#     Paper_id
-#   ) %>%
-# 
-#   dplyr::mutate(
-#     Comparison_Seq =
-#       dplyr::row_number()
-#   ) %>%
-# 
-#   dplyr::ungroup()
-```
-
-```{r}
-# outcome_sequence_attached_tb <-
-# 
-#   comparison_catalogue_indexed_tb %>%
-# 
-#   dplyr::inner_join(
-# 
-#     outcome_sequence_linkage_tb,
-# 
-#     by = c(
-#       "Paper_id",
-#       "Comparison_Seq"
-#     )
-# 
-#   )
-```
-
-```{r}
 outcome_value_missing_tb <-
 
   master_table_gap_register_tb %>%
@@ -6743,6 +6456,7 @@ reporting_master_tb <- make_reporting_master_tb(
 )
 ```
 
+
 ```{r}
 # 1. Run structural & plausibility validation
 validation_summary_tb <- validate_master_table(
@@ -6786,10 +6500,6 @@ qa_audit_tb <- make_ci_qa_audit_tb(
   ext_cost_outcome_tb = ext_cost_out_tb,
   extended_tb         = raw_data_ls$extended
 )
-
-
-
-
 ```
 ```{r}
 # 1. Print all flagged rows (asymmetric bounds, inverted bounds, point outside CI / scale mismatch)
@@ -6916,8 +6626,6 @@ reporting_master_reconciled_tb <- transform_to_chosen_ce_source(
 # Lightweight pipeline sanity check (safe in batch & interactive runs)
 stopifnot(nrow(reporting_master_reconciled_tb) == nrow(master_ci_tb))
 ```
-
-
 
 
 ```{r}

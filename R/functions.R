@@ -75,87 +75,384 @@ get_assembly_strategy <- function(
   )
   
 }
-get_clean_cost_text <- function(
-    text_chr,
-    cost_terminator_patterns_chr
+get_canonical_currency_chr <- function(curr_code_chr) {
+  stringr::str_remove(as.character(curr_code_chr), "_BARE_DOLLAR$")
+}
+
+
+get_ce_bounds_from_extended_tb <- function(
+    extended_tb,
+    summary_tb = NULL,
+    ontology_ls = make_he_extraction_ontology_ls()
 ) {
-  
-  if (
-    is.na(text_chr)
-  ) {
-    
-    return(
-      NA_character_
-    )
-    
-  }
-  
-  cutoff_pos_int <-
-    
-    purrr::map_dbl(
-      
-      cost_terminator_patterns_chr,
-      
-      function(pattern_chr) {
-        
-        loc_int <-
-          
-          stringr::str_locate(
-            
-            stringr::str_to_lower(
-              text_chr
-            ),
-            
-            stringr::fixed(
-              stringr::str_to_lower(
-                pattern_chr
-              )
-            )
-            
-          )[1]
-        
-        if (
-          is.na(loc_int)
-        ) {
-          
-          return(
-            Inf
-          )
-          
-        }
-        
-        loc_int
-        
-      }
-      
-    ) %>%
-    
-    min()
-  
-  if (
-    is.finite(
-      cutoff_pos_int
-    )
-  ) {
-    
-    text_chr <-
-      
-      substr(
-        
-        text_chr,
-        
-        1,
-        
-        cutoff_pos_int - 1
-        
-      )
-    
-  }
-  
-  stringr::str_squish(
-    text_chr
+  empty_ce_tb <- tibble::tibble(
+    Paper_id = character(),
+    Ext_Source = character(),
+    Metric_Type = character(),
+    Cost_Subtype = character(),
+    CE_Subtype = character(),
+    Ext_Analysis_Type = character(),
+    Ext_Perspective = character(),
+    Ext_Time_Horizon = character(),
+    Ext_Intervention = character(),
+    Ext_Comparator = character(),
+    Ext_Outcome_Measure = character(),
+    Ext_Point_Estimate = numeric(),
+    Ext_Point_Status = character(),
+    Ext_CI_Lower = numeric(),
+    Ext_CI_Upper = numeric(),
+    Ext_CI_Lower_Status = character(),
+    Ext_CI_Upper_Status = character(),
+    Ext_Metric_Text = character()
   )
   
+  mult_map <- ontology_ls$scale_multipliers
+  curr_pat <- ontology_ls$currency_re_chr
+  
+  get_cleaned_header_chr <- function(x) {
+    x %>%
+      stringr::str_remove("^[-*•\\d.)\\s]+") %>%
+      stringr::str_remove(":\\s*$") %>%
+      stringr::str_squish()
+  }
+  
+  get_horizon_chr <- function(x) {
+    if (is.na(x) || !nzchar(x)) return(NA_character_)
+    m <- stringr::str_match(
+      x,
+      "(?i)\\b(\\d+(?:\\.\\d+)?[-\\s]?(?:year|yr|month|mo|week|wk|day)s?|lifetime|life[-\\s]?time)\\b"
+    )
+    if (is.na(m[1L, 2L])) return(NA_character_)
+    h <- stringr::str_squish(stringr::str_to_lower(m[1L, 2L]))
+    h <- stringr::str_replace(h, "\\s+", "-")
+    h <- stringr::str_replace(h, "(?:years|yrs|yr)$", "year")
+    h <- stringr::str_replace(h, "(?:months|mos|mo)$", "month")
+    h <- stringr::str_replace(h, "(?:weeks|wks|wk)$", "week")
+    dplyr::case_when(
+      h == "12-month" ~ "1-year",
+      h == "24-month" ~ "2-year",
+      h == "36-month" ~ "3-year",
+      h == "60-month" ~ "5-year",
+      TRUE ~ h
+    )
+  }
+  
+  get_ce_subtype_chr <- function(x) {
+    xl <- stringr::str_to_lower(dplyr::coalesce(x, ""))
+    dplyr::case_when(
+      stringr::str_detect(xl, "\\b(?:i?nmb|i?nhb)\\b|net\\s+(?:monetary|health)\\s+benefit") ~ "INMB",
+      stringr::str_detect(xl, "\\b(?:roi|bcr)\\b|return\\s+on\\s+investment|benefit[-\\s]cost\\s+ratio") ~ "ROI",
+      TRUE ~ "ICER"
+    )
+  }
+  
+  get_scaled_number_dbl <- function(tok, fallback_mult = 1) {
+    if (is.na(tok) || !nzchar(stringr::str_squish(tok))) return(NA_real_)
+    s <- stringr::str_squish(tok)
+    s <- stringr::str_replace_all(s, "[\u2212\u2013\u2014]", "-")
+    s <- stringr::str_remove_all(s, "(?i)/\\s*(?:QALYs?|DALYs?|LYGs?|person|patient|year|yr|case)\\b")
+    s <- stringr::str_remove_all(s, "(?i)\\bper\\s+(?:QALYs?|DALYs?|LYGs?|person|patient|year|yr|case)\\b")
+    s <- stringr::str_remove_all(s, "(?i)\\b\\d+(?:\\.\\d+)?\\s*%\\s*(?:CI|UI|CrI)?\\b")
+    s <- stringr::str_remove_all(s, "(?i)\\b\\d+(?:\\.\\d+)?[-\\s]?(?:year|yr|month|mo|week|wk|day)s?\\b")
+    
+    pat <- paste0(
+      "(?i)([+-])?\\s*(?:", curr_pat, ")?\\s*([+-])?\\s*",
+      "(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?\\s*",
+      "(billion|bn|million|mn|thousand|k|m|b)?\\b"
+    )
+    m <- stringr::str_match(s, pat)
+    if (is.na(m[1L, 4L])) return(NA_real_)
+    
+    sgn <- if (identical(m[1L, 2L], "-") || identical(m[1L, 3L], "-")) -1 else 1
+    int_part <- stringr::str_remove_all(m[1L, 4L], ",")
+    dec_part <- if (!is.na(m[1L, 5L]) && nzchar(m[1L, 5L])) paste0(".", m[1L, 5L]) else ""
+    base_val <- suppressWarnings(as.numeric(paste0(int_part, dec_part)))
+    if (is.na(base_val)) return(NA_real_)
+    
+    mult_tok <- stringr::str_to_lower(dplyr::coalesce(m[1L, 6L], ""))
+    mult <- if (nzchar(mult_tok) && mult_tok %in% names(mult_map)) {
+      unname(mult_map[[mult_tok]])
+    } else {
+      fallback_mult
+    }
+    sgn * base_val * mult
+  }
+  
+  get_trailing_mult_dbl <- function(tok) {
+    if (is.na(tok)) return(1)
+    m <- stringr::str_match(tok, "(?i)\\d+(?:\\.\\d+)?\\s*(billion|bn|million|mn|thousand|k|m|b)\\b")
+    mt <- stringr::str_to_lower(dplyr::coalesce(m[1L, 2L], ""))
+    if (nzchar(mt) && mt %in% names(mult_map)) unname(mult_map[[mt]]) else 1
+  }
+  
+  get_ce_bound_ls <- function(tok, fallback_mult = 1) {
+    if (is.na(tok) || !nzchar(stringr::str_squish(tok))) {
+      return(list(val = NA_real_, status = NA_character_))
+    }
+    tl <- stringr::str_to_lower(stringr::str_squish(tok))
+    if (stringr::str_detect(tl, "\\bdominant\\b") && !stringr::str_detect(tl, "\\bdominated\\b")) {
+      return(list(val = NA_real_, status = "Dominant"))
+    }
+    if (stringr::str_detect(tl, "\\bdominated\\b")) {
+      return(list(val = NA_real_, status = "Dominated"))
+    }
+    v <- get_scaled_number_dbl(tok, fallback_mult = fallback_mult)
+    if (!is.na(v)) return(list(val = v, status = "Numeric"))
+    list(val = NA_real_, status = NA_character_)
+  }
+  
+  get_ce_interval_ls <- function(txt) {
+    empty_ci <- list(lo = NA_real_, hi = NA_real_, lo_st = NA_character_, hi_st = NA_character_)
+    
+    parens <- stringr::str_extract_all(txt, "\\([^()]+\\)")[[1L]]
+    cand_inners <- stringr::str_remove_all(parens, "^\\(|\\)$")
+    cand_inners <- cand_inners[stringr::str_detect(
+      cand_inners,
+      "(?i)\\b(?:CI|UI|CrI|dominant|dominated)\\b|\\d.*(?:\\bto\\b|\\band\\b|;|[\u2013\u2014-]).*\\d"
+    )]
+    
+    ci_inner <- if (length(cand_inners) > 0L) {
+      cand_inners[1L]
+    } else {
+      m2 <- stringr::str_match(txt, "(?i)(?:95%\\s*)?(?:CI|UI|CrI)[:\\s]+(.+)$")
+      m2[1L, 2L]
+    }
+    if (is.na(ci_inner)) return(empty_ci)
+    
+    ci_inner <- stringr::str_remove(ci_inner, "(?i)^(?:95%\\s*)?(?:CI|UI|CrI)[:\\s]*")
+    ci_inner <- stringr::str_squish(ci_inner)
+    
+    parts <- unlist(stringr::str_split(ci_inner, "(?i)\\s+(?:to|and)\\s+|\\s*;\\s*"))
+    if (length(parts) != 2L) {
+      parts <- unlist(stringr::str_split(
+        ci_inner,
+        "(?<=\\d|[kKmMbBnN]|ominant|ominated)\\s*[\u2013\u2014-]\\s*(?=[+-]?(?:\\d|[A-Za-z$£€¥]))"
+      ))
+    }
+    if (length(parts) != 2L) return(empty_ci)
+    
+    hi_mult <- get_trailing_mult_dbl(parts[2L])
+    b1 <- get_ce_bound_ls(parts[1L], fallback_mult = hi_mult)
+    b2 <- get_ce_bound_ls(parts[2L], fallback_mult = 1)
+    if (is.na(b1$status) || is.na(b2$status)) return(empty_ci)
+    
+    if (b1$status == "Numeric" && b2$status == "Numeric") {
+      return(list(
+        lo = min(b1$val, b2$val),
+        hi = max(b1$val, b2$val),
+        lo_st = "Numeric",
+        hi_st = "Numeric"
+      ))
+    }
+    list(lo = b1$val, hi = b2$val, lo_st = b1$status, hi_st = b2$status)
+  }
+  
+  validate_ce_segment_lgl <- function(seg) {
+    sl <- stringr::str_to_lower(seg)
+    stringr::str_detect(
+      sl,
+      "\\b(?:icer|icur|inmb|nmb|inhb|nhb|roi|bcr)\\b|incremental\\s+cost[-\\s]effectiveness|incremental\\s+cost[-\\s]utility|net\\s+(?:monetary|health)\\s+benefit|return\\s+on\\s+investment|benefit[-\\s]cost\\s+ratio|\\bcost\\s*(?:/|per)\\s*(?:qaly|daly|lyg|life[-\\s]?year|case|responder|remission|avoided|averted)|/\\s*(?:qaly|daly|lyg)"
+    )
+  }
+  
+  get_ce_metric_chunks_chr <- function(txt) {
+    unlist(stringr::str_split(
+      txt,
+      "(?i)\\s+(?=(?:ICER|ICUR|i?NMB|i?NHB|ROI|BCR|Incremental\\s+NMB|Incremental\\s+net\\s+(?:monetary|health)\\s+benefit|Return\\s+on\\s+investment)\\b)"
+    ))
+  }
+  
+  make_ce_segment_row_tb <- function(
+    seg, raw_line, pid, src_label, cur_analysis, cur_persp, cur_horiz, cur_int, cur_comp, cur_meas = NA_character_
+  ) {
+    is_non_ce_cost_or_out <- !validate_ce_segment_lgl(seg) &&
+      !stringr::str_detect(stringr::str_to_lower(seg), "\\b(?:dominant|dominated)\\b") &&
+      stringr::str_detect(
+        stringr::str_to_lower(seg),
+        "\\b(?:incremental\\s+(?:annual\\s+|net\\s+|total\\s+)?costs?|cost\\s+savings?|incremental\\s+(?:outcomes?|qalys?|dalys?))\\b"
+      )
+    if (is_non_ce_cost_or_out) return(NULL)
+    if (!validate_ce_segment_lgl(seg) && src_label != "Summary") return(NULL)
+    
+    ci_ls <- get_ce_interval_ls(seg)
+    if (is.na(ci_ls$lo_st) || is.na(ci_ls$hi_st)) return(NULL)
+    
+    ce_sub   <- get_ce_subtype_chr(seg)
+    seg_int  <- cur_int
+    seg_comp <- cur_comp
+    
+    arm_m <- stringr::str_match(seg, "^(?:\\(\\d+\\)\\s*)?([^:]{2,75}):\\s*(.+)$")
+    if (!is.na(arm_m[1L, 2L])) {
+      cand_hdr <- get_cleaned_header_chr(arm_m[1L, 2L])
+      if (!validate_ce_segment_lgl(cand_hdr) &&
+          !stringr::str_detect(stringr::str_to_lower(cand_hdr), "\\b(?:perspective|horizon|dominant|dominated|nr|not\\s+reported)\\b")) {
+        if (stringr::str_detect(cand_hdr, "(?i)\\b(?:vs\\.?|versus|compared\\s+to)\\b")) {
+          vp <- stringr::str_split(cand_hdr, "(?i)\\s+(?:vs\\.?|versus|compared\\s+to)\\s+", n = 2L)[[1L]]
+          seg_int  <- get_cleaned_header_chr(vp[1L])
+          seg_comp <- get_cleaned_header_chr(vp[2L])
+        } else {
+          seg_int <- cand_hdr
+        }
+        seg <- arm_m[1L, 3L]
+      }
+    }
+    
+    pre_ci <- stringr::str_remove(
+      seg,
+      "\\((?:[^()]*?(?:CI|UI|CrI|dominant|dominated)|[^()]*?\\d\\s*(?:to|\\band\\b|;|[\u2013\u2014-])\\s*\\d)[^()]*\\).*$"
+    )
+    pre_ci <- stringr::str_remove(pre_ci, "(?i)\\b(?:95%\\s*)?(?:CI|UI|CrI)[:\\s]+.*$")
+    pre_ci <- stringr::str_remove_all(pre_ci, "\\([^()]*\\)")
+    pre_low <- stringr::str_to_lower(pre_ci)
+    
+    if (stringr::str_detect(pre_low, "\\bdominant\\b") && !stringr::str_detect(pre_low, "\\bdominated\\b")) {
+      pt_val <- NA_real_
+      pt_st  <- "Dominant"
+    } else if (stringr::str_detect(pre_low, "\\bdominated\\b")) {
+      pt_val <- NA_real_
+      pt_st  <- "Dominated"
+    } else {
+      pt_val <- get_scaled_number_dbl(pre_ci)
+      pt_st  <- if (!is.na(pt_val)) "Numeric" else NA_character_
+    }
+    
+    if (identical(pt_st, "Numeric") && identical(ci_ls$lo_st, "Numeric") && identical(ci_ls$hi_st, "Numeric")) {
+      if (pt_val < (ci_ls$lo - 1e-6) || pt_val > (ci_ls$hi + 1e-6)) return(NULL)
+    }
+    
+    tibble::tibble(
+      Paper_id = pid,
+      Ext_Source = src_label,
+      Metric_Type = "Cost_Effectiveness",
+      Cost_Subtype = NA_character_,
+      CE_Subtype = ce_sub,
+      Ext_Analysis_Type = cur_analysis,
+      Ext_Perspective = dplyr::coalesce(get_ontology_perspective_chr(seg, ontology_ls), cur_persp),
+      Ext_Time_Horizon = dplyr::coalesce(get_horizon_chr(seg), cur_horiz),
+      Ext_Intervention = seg_int,
+      Ext_Comparator = seg_comp,
+      Ext_Outcome_Measure = dplyr::coalesce(get_ontology_outcome_chr(seg, ontology_ls), cur_meas),
+      Ext_Point_Estimate = pt_val,
+      Ext_Point_Status = pt_st,
+      Ext_CI_Lower = ci_ls$lo,
+      Ext_CI_Upper = ci_ls$hi,
+      Ext_CI_Lower_Status = ci_ls$lo_st,
+      Ext_CI_Upper_Status = ci_ls$hi_st,
+      Ext_Metric_Text = raw_line
+    )
+  }
+  
+  get_paper_ce_lines_tb <- function(pid, raw_txt) {
+    if (is.na(raw_txt) || !nzchar(stringr::str_squish(raw_txt))) return(empty_ce_tb)
+    lines_chr <- stringr::str_squish(unlist(stringr::str_split(raw_txt, "\\r?\\n")))
+    lines_chr <- lines_chr[nzchar(lines_chr)]
+    
+    cur_analysis <- "Base_Case"
+    cur_persp    <- NA_character_
+    cur_horiz    <- NA_character_
+    cur_int      <- NA_character_
+    cur_comp     <- NA_character_
+    rows_ls <- list()
+    
+    for (ln in lines_chr) {
+      ln_low <- stringr::str_to_lower(ln)
+      
+      if (stringr::str_detect(ln_low, "\\bsensitivity\\s+analys|\\bscenario\\s+analys|\\bsubgroup\\s+analys|\\bthreshold\\s+analys|\\bdsa\\b|\\bpsa\\b")) {
+        cur_analysis <- "Sensitivity"
+        next
+      }
+      if (stringr::str_detect(ln_low, "\\bbase[-\\s]?case\\b|\\bprimary\\s+analys")) {
+        cur_analysis <- "Base_Case"
+        next
+      }
+      
+      has_num <- stringr::str_detect(ln, "\\d")
+      
+      if (!has_num && !is.na(get_ontology_perspective_chr(ln, ontology_ls)) &&
+          stringr::str_detect(ln_low, "^(?:health[-\\s]?care(?:\\s+sector|\\s+system|\\s+payer|\\s+provider)?|health\\s+sector|societal|payer|third[-\\s]?party|government|public\\s+sector)(?:\\s+perspective)?(?:\\s*\\([^()]*\\))?[:\\s]*$")) {
+        cur_persp <- get_ontology_perspective_chr(ln, ontology_ls)
+        next
+      }
+      
+      if (!stringr::str_detect(ln_low, "\\b(?:cost|outcome|qaly|daly|lyg|icer|savings|ratio)\\b") &&
+          !stringr::str_detect(ln, curr_pat) &&
+          stringr::str_detect(ln_low, "^(?:(?:time\\s+horizon|follow[-\\s]?up)[:\\s]+)?(?:\\d+(?:\\.\\d+)?[-\\s]?(?:year|yr|month|mo|week|wk|day)s?|lifetime|life[-\\s]?time)(?:\\s+(?:time\\s+horizon|horizon|follow[-\\s]?up))?(?:\\s*\\([^()]*\\))?[:\\s]*$")) {
+        h_det <- get_horizon_chr(ln)
+        if (!is.na(h_det)) cur_horiz <- h_det
+        next
+      }
+      
+      if (!stringr::str_detect(ln_low, "^(?:incremental|cost|outcome|icer|icur|inmb|nmb|roi|bcr)\\b") &&
+          stringr::str_detect(ln, "(?i)\\b(?:vs\\.?|versus|compared\\s+to)\\b") &&
+          !stringr::str_detect(ln, "(?i)\\b95%\\s*(?:CI|UI)\\b")) {
+        vs_parts <- stringr::str_split(ln, "(?i)\\s+(?:vs\\.?|versus|compared\\s+to)\\s+", n = 2L)[[1L]]
+        cur_int  <- get_cleaned_header_chr(vs_parts[1L])
+        cur_comp <- get_cleaned_header_chr(vs_parts[2L])
+        next
+      }
+      
+      if (!has_num && !stringr::str_detect(ln_low, "\\b(?:dominant|dominated|nr|not\\s+reported|n/a|ns)\\b") &&
+          nchar(ln) <= 90L && !validate_ce_segment_lgl(ln) &&
+          !stringr::str_detect(ln_low, "\\b(?:cost|outcome|qaly|daly|savings)\\b")) {
+        cur_int <- get_cleaned_header_chr(ln)
+        next
+      }
+      
+      for (chunk in get_ce_metric_chunks_chr(ln)) {
+        r_tb <- make_ce_segment_row_tb(chunk, ln, pid, "Extended", cur_analysis, cur_persp, cur_horiz, cur_int, cur_comp)
+        if (!is.null(r_tb)) rows_ls[[length(rows_ls) + 1L]] <- r_tb
+      }
+    }
+    
+    if (length(rows_ls) == 0L) empty_ce_tb else dplyr::bind_rows(rows_ls)
+  }
+  
+  out_ls <- list()
+  
+  if (!is.null(extended_tb) && nrow(extended_tb) > 0L) {
+    e_id <- intersect(c("Paper_id", "paper_id"), names(extended_tb))[1L]
+    e_tx <- intersect(c("Results", "Result", "Text"), names(extended_tb))[1L]
+    if (!is.na(e_id) && !is.na(e_tx)) {
+      out_ls[[length(out_ls) + 1L]] <- purrr::map2_dfr(
+        as.character(extended_tb[[e_id]]),
+        as.character(extended_tb[[e_tx]]),
+        get_paper_ce_lines_tb
+      )
+    }
+  }
+  
+  if (!is.null(summary_tb) && nrow(summary_tb) > 0L) {
+    s_id <- intersect(c("Paper_id", "paper_id"), names(summary_tb))[1L]
+    s_tx_cols <- get_summary_ce_result_cols(summary_tb)
+    if (!is.na(s_id) && length(s_tx_cols) > 0L) {
+      sum_rows_ls <- lapply(seq_len(nrow(summary_tb)), function(i) {
+        r <- summary_tb[i, ]
+        pid <- as.character(r[[s_id]])
+        vals <- stringr::str_squish(as.character(unlist(r[s_tx_cols])))
+        vals <- vals[!is.na(vals) & nzchar(vals)]
+        if (length(vals) == 0L) return(NULL)
+        full_seg <- paste(unique(vals), collapse = " | ")
+        p_val <- if ("Perspective" %in% names(r)) get_ontology_perspective_chr(as.character(r$Perspective), ontology_ls) else NA_character_
+        h_val <- if ("Time_Horizon" %in% names(r)) get_horizon_chr(as.character(r$Time_Horizon)) else NA_character_
+        m_val <- if ("Outcome_Measure" %in% names(r)) get_ontology_outcome_chr(as.character(r$Outcome_Measure), ontology_ls) else NA_character_
+        i_col <- intersect(c("Final_Intervention", "Intervention"), names(r))[1L]
+        c_col <- intersect(c("Final_Comparator", "Comparator"), names(r))[1L]
+        i_val <- if (!is.na(i_col)) as.character(r[[i_col]]) else NA_character_
+        c_val <- if (!is.na(c_col)) as.character(r[[c_col]]) else NA_character_
+        
+        chunks <- unlist(lapply(get_ce_metric_chunks_chr(full_seg), function(ch) {
+          unlist(stringr::str_split(ch, "\\s+(?=\\(\\d+\\)\\s+[A-Za-z])"))
+        }))
+        dplyr::bind_rows(lapply(chunks, function(ch) {
+          make_ce_segment_row_tb(ch, full_seg, pid, "Summary", "Base_Case", p_val, h_val, i_val, c_val, cur_meas = m_val)
+        }))
+      })
+      out_ls[[length(out_ls) + 1L]] <- dplyr::bind_rows(sum_rows_ls)
+    }
+  }
+  
+  if (length(out_ls) == 0L) return(empty_ce_tb)
+  dplyr::bind_rows(out_ls)
 }
 get_ce_results_from_extended_tb <- function(
     extended_tb,
@@ -472,6 +769,88 @@ get_clean_outcome_text <- function(
     ) %>%
     
     stringr::str_squish()
+  
+}
+get_clean_cost_text <- function(
+    text_chr,
+    cost_terminator_patterns_chr
+) {
+  
+  if (
+    is.na(text_chr)
+  ) {
+    
+    return(
+      NA_character_
+    )
+    
+  }
+  
+  cutoff_pos_int <-
+    
+    purrr::map_dbl(
+      
+      cost_terminator_patterns_chr,
+      
+      function(pattern_chr) {
+        
+        loc_int <-
+          
+          stringr::str_locate(
+            
+            stringr::str_to_lower(
+              text_chr
+            ),
+            
+            stringr::fixed(
+              stringr::str_to_lower(
+                pattern_chr
+              )
+            )
+            
+          )[1]
+        
+        if (
+          is.na(loc_int)
+        ) {
+          
+          return(
+            Inf
+          )
+          
+        }
+        
+        loc_int
+        
+      }
+      
+    ) %>%
+    
+    min()
+  
+  if (
+    is.finite(
+      cutoff_pos_int
+    )
+  ) {
+    
+    text_chr <-
+      
+      substr(
+        
+        text_chr,
+        
+        1,
+        
+        cutoff_pos_int - 1
+        
+      )
+    
+  }
+  
+  stringr::str_squish(
+    text_chr
+  )
   
 }
 get_clean_temporal_segment <- function(
@@ -875,30 +1254,6 @@ get_cost_blocks <- function(
   )
   
 }
-# get_cost_details <- function(
-#     cost_text_chr
-# ) {
-#   
-#   parsed_ls <-
-#     
-#     get_numeric_result(
-#       cost_text_chr
-#     )
-#   
-#   tibble::tibble(
-#     
-#     Cost_Status =
-#       parsed_ls$status,
-#     
-#     Cost_Value =
-#       parsed_ls$value,
-#     
-#     Cost_Scale =
-#       parsed_ls$scale
-#     
-#   )
-#   
-# }
 get_cost_details <- function(
     cost_text_chr,
     cost_direction_patterns_ls,
@@ -958,467 +1313,420 @@ get_cost_direction <- function(
 }
 get_cost_outcome_results_from_extended_tb <- function(
     extended_tb,
-    id_col_chr = "paper_id",
-    results_col_chr = "Results",
     ontology_ls = make_he_extraction_ontology_ls()
 ) {
-  id_sym  <- rlang::sym(id_col_chr)
-  res_sym <- rlang::sym(results_col_chr)
+  empty_ext_tb <- tibble::tibble(
+    Paper_id = character(),
+    Metric_Type = character(),
+    Cost_Subtype = character(),
+    CE_Subtype = character(),
+    Ext_Analysis_Type = character(),
+    Ext_Perspective = character(),
+    Ext_Time_Horizon = character(),
+    Ext_Intervention = character(),
+    Ext_Comparator = character(),
+    Ext_Outcome_Measure = character(),
+    Ext_Point_Estimate = numeric(),
+    Ext_CI_Lower = numeric(),
+    Ext_CI_Upper = numeric(),
+    Ext_CI_Lower_Status = character(),
+    Ext_CI_Upper_Status = character(),
+    Ext_Metric_Text = character()
+  )
   
-  cost_priority_chr <- ontology_ls$cost_priority_chr
-  curr_re_chr       <- ontology_ls$currency_re_chr
-  scale_re_chr      <- ontology_ls$scale_names_re_chr
-  ci_prefix_re_chr  <- ontology_ls$headers_ls$ci_pref_re_chr
-  ce_clause_re_chr  <- ontology_ls$headers_ls$ce_excl_re_chr
-  cost_hdr_re_chr   <- ontology_ls$headers_ls$cost_re_chr
-  out_hdr_re_chr    <- ontology_ls$headers_ls$outcome_re_chr
-  hc_util_re_chr    <- ontology_ls$headers_ls$hc_util_re_chr
+  if (is.null(extended_tb) || nrow(extended_tb) == 0L) return(empty_ext_tb)
   
-  match_ontology_first <- function(txt_chr, map_tb) {
-    if (is.na(txt_chr) || !nzchar(txt_chr)) return(NA_character_)
-    low_chr <- stringr::str_to_lower(txt_chr)
-    for (i in seq_len(nrow(map_tb))) {
-      if (stringr::str_detect(low_chr, map_tb$pattern[i])) {
-        return(map_tb$label[i])
-      }
+  id_col  <- intersect(c("Paper_id", "paper_id"), names(extended_tb))[1L]
+  txt_col <- intersect(c("Results", "Result", "Text"), names(extended_tb))[1L]
+  if (is.na(id_col) || is.na(txt_col)) return(empty_ext_tb)
+  
+  # Read ontology slots with defensive defaults for backwards compatibility
+  mult_map <- ontology_ls$scale_multipliers
+  if (is.null(mult_map)) {
+    mult_map <- c(
+      billion = 1e9, bn = 1e9, b = 1e9,
+      million = 1e6, mn = 1e6, m = 1e6,
+      thousand = 1e3, k = 1e3
+    )
+  }
+  curr_pat  <- dplyr::coalesce(ontology_ls$currency_re_chr, "(?i)(?:AUD\\$|A\\$|AU\\$|US\\$|NZ\\$|CA\\$|S\\$|HK\\$|AUD|USD|GBP|EUR|CAD|NZD|\\$|£|€|¥)")
+  scale_pat <- dplyr::coalesce(ontology_ls$scale_names_re_chr, "(?i)\\b(?:K10|PHQ[- ]?9|GAD[- ]?7|EQ[- ]?5D(?:[- ]?[35]L)?|SF[- ]?(?:6D|12|36)|GHQ[- ]?12)\\b")
+  neg_pat   <- dplyr::coalesce(ontology_ls$cost_negation_re_chr, "(?i)\\b(?:cost\\s+savings?|net\\s+savings?|cost\\s+reduction|lower|less|cheaper)\\b")
+  hc_pat    <- dplyr::coalesce(ontology_ls$headers_ls$hc_util_re_chr, "health\\s*care\\s*utili[sz]ation|healthcare\\s*utili[sz]ation|utili[sz]ation")
+  
+  get_cleaned_header_chr <- function(x) {
+    x %>%
+      stringr::str_remove("^[-*•\\d.)\\s]+") %>%
+      stringr::str_remove(":\\s*$") %>%
+      stringr::str_squish()
+  }
+  
+  get_perspective_chr <- function(x) {
+    if (is.na(x) || !nzchar(stringr::str_squish(x))) return(NA_character_)
+    xl   <- stringr::str_to_lower(x)
+    p_tb <- ontology_ls$perspectives_tb
+    for (i in seq_len(nrow(p_tb))) {
+      if (stringr::str_detect(xl, p_tb$pattern[i])) return(p_tb$label[i])
     }
     NA_character_
   }
   
-  detect_multiplier_num <- function(txt_chr) {
-    if (is.na(txt_chr) || !nzchar(txt_chr)) return(1)
-    m_tb <- ontology_ls$multipliers_tb
-    for (i in seq_len(nrow(m_tb))) {
-      if (stringr::str_detect(txt_chr, m_tb$pattern[i])) {
-        return(m_tb$factor[i])
+  get_outcome_measure_chr <- function(x) {
+    if (is.na(x) || !nzchar(stringr::str_squish(x))) return(NA_character_)
+    xl   <- stringr::str_to_lower(x)
+    o_tb <- ontology_ls$outcome_measures_tb
+    for (i in seq_len(nrow(o_tb))) {
+      if (stringr::str_detect(xl, o_tb$pattern[i])) return(o_tb$label[i])
+    }
+    NA_character_
+  }
+  
+  get_horizon_chr <- function(x) {
+    if (is.na(x) || !nzchar(x)) return(NA_character_)
+    m <- stringr::str_match(
+      x,
+      "(?i)\\b(\\d+(?:\\.\\d+)?[-\\s]?(?:year|yr|month|mo|week|wk|day)s?|lifetime|life[-\\s]?time)\\b"
+    )
+    if (is.na(m[1L, 2L])) return(NA_character_)
+    h <- stringr::str_squish(stringr::str_to_lower(m[1L, 2L]))
+    h <- stringr::str_replace(h, "\\s+", "-")
+    h <- stringr::str_replace(h, "(?:years|yrs|yr)$", "year")
+    h <- stringr::str_replace(h, "(?:months|mos|mo)$", "month")
+    h <- stringr::str_replace(h, "(?:weeks|wks|wk)$", "week")
+    dplyr::case_when(
+      h == "12-month" ~ "1-year",
+      h == "24-month" ~ "2-year",
+      h == "36-month" ~ "3-year",
+      h == "60-month" ~ "5-year",
+      TRUE ~ h
+    )
+  }
+  
+  get_scaled_number_dbl <- function(tok, fallback_mult = 1) {
+    if (is.na(tok) || !nzchar(stringr::str_squish(tok))) return(NA_real_)
+    s <- stringr::str_squish(tok)
+    s <- stringr::str_replace_all(s, "[\u2212\u2013\u2014]", "-")
+    s <- stringr::str_remove_all(s, scale_pat)
+    s <- stringr::str_remove_all(s, "(?i)\\b\\d+(?:\\.\\d+)?\\s*%\\s*(?:CI|UI|CrI)?\\b")
+    s <- stringr::str_remove_all(s, "(?i)\\b\\d+(?:\\.\\d+)?[-\\s]?(?:year|yr|month|mo|week|wk|day)s?\\b")
+    
+    # Optional space for full words (18.2 million); attached-only for single-letter suffixes (46.0M)
+    pat <- paste0(
+      "(?i)([+-])?\\s*(?:", curr_pat, ")?\\s*([+-])?\\s*",
+      "(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d+))?",
+      "(?:\\s*(billion|bn|million|mn|thousand)\\b|([kmb])\\b)?"
+    )
+    m <- stringr::str_match(s, pat)
+    if (is.na(m[1L, 4L])) return(NA_real_)
+    
+    sgn <- if (identical(m[1L, 2L], "-") || identical(m[1L, 3L], "-")) -1 else 1
+    int_part <- stringr::str_remove_all(m[1L, 4L], ",")
+    dec_part <- if (!is.na(m[1L, 5L]) && nzchar(m[1L, 5L])) paste0(".", m[1L, 5L]) else ""
+    base_val <- suppressWarnings(as.numeric(paste0(int_part, dec_part)))
+    if (is.na(base_val)) return(NA_real_)
+    
+    mult_tok <- stringr::str_to_lower(dplyr::coalesce(m[1L, 6L], m[1L, 7L], ""))
+    mult <- if (nzchar(mult_tok) && mult_tok %in% names(mult_map)) {
+      unname(mult_map[[mult_tok]])
+    } else {
+      fallback_mult
+    }
+    sgn * base_val * mult
+  }
+  
+  get_trailing_mult_dbl <- function(tok) {
+    if (is.na(tok) || !nzchar(tok)) return(1)
+    m <- stringr::str_match(
+      tok,
+      "(?i)\\d+(?:\\.\\d+)?(?:\\s*(billion|bn|million|mn|thousand)\\b|([kmb])\\b)"
+    )
+    mt <- stringr::str_to_lower(dplyr::coalesce(m[1L, 2L], m[1L, 3L], ""))
+    if (nzchar(mt) && mt %in% names(mult_map)) unname(mult_map[[mt]]) else 1
+  }
+  
+  get_interval_bounds_ls <- function(txt, is_savings = FALSE, pt_val = NA_real_, pt_mult = 1) {
+    empty_ci <- list(lo = NA_real_, hi = NA_real_, lo_st = NA_character_, hi_st = NA_character_)
+    
+    parens <- stringr::str_extract_all(txt, "\\([^()]+\\)")[[1L]]
+    cand_inners <- stringr::str_remove_all(parens, "^\\(|\\)$")
+    cand_inners <- cand_inners[stringr::str_detect(
+      cand_inners,
+      "(?i)\\b(?:CI|UI|CrI)\\b|\\d.*(?:\\bto\\b|\\band\\b|;|[\u2013\u2014-]).*\\d"
+    )]
+    
+    ci_inner <- if (length(cand_inners) > 0L) {
+      cand_inners[1L]
+    } else {
+      m2 <- stringr::str_match(txt, "(?i)(?:95%\\s*)?(?:CI|UI|CrI)[:\\s]+(.+)$")
+      m2[1L, 2L]
+    }
+    if (is.na(ci_inner)) return(empty_ci)
+    
+    ci_inner <- stringr::str_remove(ci_inner, "(?i)^(?:95%\\s*)?(?:CI|UI|CrI)[:\\s]*")
+    ci_inner <- stringr::str_squish(ci_inner)
+    
+    parts <- unlist(stringr::str_split(ci_inner, "(?i)\\s+(?:to|and)\\s+|\\s*;\\s*"))
+    if (length(parts) != 2L) {
+      parts <- unlist(stringr::str_split(
+        ci_inner,
+        "(?<=\\d|[kKmMbBnN])\\s*[\u2013\u2014-]\\s*(?=[+-]?(?:\\d|[A-Za-z$£€¥]))"
+      ))
+    }
+    if (length(parts) != 2L) return(empty_ci)
+    
+    lo_mult <- get_trailing_mult_dbl(parts[1L])
+    hi_mult <- get_trailing_mult_dbl(parts[2L])
+    v1 <- get_scaled_number_dbl(parts[1L], fallback_mult = hi_mult)
+    v2 <- get_scaled_number_dbl(parts[2L], fallback_mult = 1)
+    if (is.na(v1) || is.na(v2)) return(empty_ci)
+    
+    if (is_savings && v1 > 0 && v2 > 0) {
+      v1 <- -v1
+      v2 <- -v2
+    }
+    
+    # Inherit point-estimate scale (e.g. A$18.2 million (95% UI 1.9 to 36.0)) when
+    # neither bound has its own unit suffix and scaling puts pt_val inside [lo, hi]
+    if (lo_mult == 1 && hi_mult == 1 && pt_mult > 1 && !is.na(pt_val)) {
+      raw_lo <- min(v1, v2)
+      raw_hi <- max(v1, v2)
+      scl_lo <- min(v1 * pt_mult, v2 * pt_mult)
+      scl_hi <- max(v1 * pt_mult, v2 * pt_mult)
+      pt_outside_raw <- pt_val < (raw_lo - 1e-6) || pt_val > (raw_hi + 1e-6)
+      pt_inside_scl  <- pt_val >= (scl_lo - 1e-6) && pt_val <= (scl_hi + 1e-6)
+      if (pt_outside_raw && pt_inside_scl) {
+        v1 <- v1 * pt_mult
+        v2 <- v2 * pt_mult
       }
     }
-    1
-  }
-  
-  normalize_text_for_bounds <- function(x_chr) {
-    x_chr %>%
-      stringr::str_replace_all("[\\u2212\\u2013\\u2014]", "-") %>%
-      stringr::str_replace_all(paste0("-\\s*", curr_re_chr, "\\s*"), "-") %>%
-      stringr::str_replace_all(paste0(curr_re_chr, "\\s*(?=\\d)"), "") %>%
-      stringr::str_replace_all(ci_prefix_re_chr, "95% CI: ") %>%
-      stringr::str_replace_all("(?<=\\d[mMbBkK]?)-\\s*(?=-?\\d)", " to ") %>%
-      stringr::str_squish()
-  }
-  
-  extract_point_estimate_num <- function(seg_chr, negate_savings_lgl = FALSE) {
-    no_ci_chr <- seg_chr %>%
-      stringr::str_remove_all("\\([^)]*\\)") %>%
-      stringr::str_remove("^[^:]+:\\s*") %>%
-      stringr::str_remove_all(scale_re_chr) %>%
-      normalize_text_for_bounds()
     
-    if (stringr::str_detect(stringr::str_to_lower(no_ci_chr), "^(nr|not\\s+reported)\\b")) {
-      return(NA_real_)
-    }
-    
-    no_horiz_chr <- stringr::str_remove(no_ci_chr, "(?i)^(?:at\\s+)?\\d+\\s*[- ]?(?:months?|years?)\\s+")
-    
-    m_chr <- stringr::str_match(
-      no_horiz_chr,
-      "(?i)([+-]?\\d[\\d,]*(?:\\.\\d+)?)(\\s*(?:billion|bn|million|mn|thousand)|[bmk])?\\b"
-    )
-    if (is.na(m_chr[1, 2])) return(NA_real_)
-    
-    raw_num <- suppressWarnings(as.numeric(stringr::str_remove_all(m_chr[1, 2], ",")))
-    val_num <- raw_num * detect_multiplier_num(m_chr[1, 1])
-    
-    if (!is.na(val_num) && val_num > 0 &&
-        stringr::str_detect(stringr::str_to_lower(no_horiz_chr), "\\b(lower|saving|savings|less|reduction)\\b")) {
-      val_num <- -val_num
-    }
-    if (negate_savings_lgl && !is.na(val_num)) {
-      val_num <- -abs(val_num)
-    }
-    val_num
-  }
-  
-  normalize_horizon_chr <- function(x_chr) {
-    if (is.na(x_chr) || !nzchar(stringr::str_squish(x_chr))) return(NA_character_)
-    low_chr <- stringr::str_to_lower(x_chr)
-    m_months <- suppressWarnings(as.integer(stringr::str_match(low_chr, "\\b(\\d+)\\s*[- ]?months?\\b")[, 2]))
-    m_years  <- suppressWarnings(as.integer(stringr::str_match(low_chr, "\\b(\\d+)\\s*[- ]?years?\\b")[, 2]))
-    
-    dplyr::case_when(
-      stringr::str_detect(low_chr, "\\blifetime\\b") ~ "Lifetime",
-      !is.na(m_years) ~ paste0(m_years, "-year"),
-      !is.na(m_months) & (m_months %% 12L == 0L) ~ paste0(m_months %/% 12L, "-year"),
-      !is.na(m_months) ~ paste0(m_months, "-month"),
-      TRUE ~ NA_character_
+    list(
+      lo = min(v1, v2),
+      hi = max(v1, v2),
+      lo_st = "Numeric",
+      hi_st = "Numeric"
     )
   }
   
-  clean_header_chr <- function(x_chr) {
-    if (is.na(x_chr) || !nzchar(stringr::str_squish(x_chr))) return(NA_character_)
-    stringr::str_squish(stringr::str_remove(x_chr, ":\\s*$"))
+  get_metric_type_chr <- function(seg, is_inline_arm_seg = FALSE) {
+    sl <- stringr::str_to_lower(seg)
+    
+    is_excluded <- stringr::str_detect(
+      sl,
+      "\\b(?:icer|icur|inmb|nmb|inhb|nhb|roi|bcr|ratio\\s+of|odds\\s+ratio|hazard\\s+ratio|risk\\s+ratio)\\b|incremental\\s+cost[-\\s]effectiveness|incremental\\s+cost[-\\s]utility|net\\s+(?:monetary|health)\\s+benefit|return\\s+on\\s+investment|benefit[-\\s]cost\\s+ratio|\\bcost\\s*(?:/|per)\\s*(?:qaly|daly|lyg|life[-\\s]?year|case|responder|remission|avoided|averted)|/\\s*(?:qaly|daly|lyg)"
+    )
+    if (is_excluded) return(NA_character_)
+    
+    is_out <- !is.na(get_outcome_measure_chr(seg)) ||
+      stringr::str_detect(sl, "\\b(?:outcomes?|effects?|effectiveness|cases?\\s+averted|deaths?\\s+averted)\\b")
+    if (is_out) return("Incremental_Outcome")
+    
+    is_cost <- stringr::str_detect(sl, "\\bcosts?\\b|\\bsavings?\\b|\\bexpenditure\\b") ||
+      (is_inline_arm_seg && stringr::str_detect(seg, curr_pat))
+    if (is_cost) return("Incremental_Cost")
+    
+    NA_character_
   }
   
-  prioritize_cost_segments <- function(segs_chr) {
-    if (length(segs_chr) <= 1L || cost_priority_chr == "any") return(segs_chr)
-    low_segs <- stringr::str_to_lower(segs_chr)
-    is_total <- stringr::str_detect(low_segs, "\\btotal\\b")
-    is_hc    <- stringr::str_detect(low_segs, hc_util_re_chr)
+  make_single_metric_row_tb <- function(
+    seg, raw_line, pid, cur_analysis, cur_persp, cur_horiz, cur_int, cur_comp, is_inline_arm_seg = FALSE
+  ) {
+    m_type <- get_metric_type_chr(seg, is_inline_arm_seg = is_inline_arm_seg)
+    if (is.na(m_type)) return(NULL)
     
-    if (cost_priority_chr == "total_first") {
-      if (any(is_total)) return(segs_chr[is_total])
-      if (any(!is_hc))   return(segs_chr[!is_hc])
-    } else if (cost_priority_chr == "healthcare_first") {
-      if (any(is_hc))    return(segs_chr[is_hc])
-      if (any(is_total)) return(segs_chr[is_total])
-    }
-    segs_chr
-  }
-  
-  parse_segment_ci <- function(seg_chr, metric_role_chr, negate_savings_lgl = FALSE) {
-    norm_seg_chr <- normalize_text_for_bounds(seg_chr)
+    seg_persp <- dplyr::coalesce(get_perspective_chr(seg), cur_persp)
+    seg_horiz <- dplyr::coalesce(get_horizon_chr(seg), cur_horiz)
+    seg_meas  <- get_outcome_measure_chr(seg)
     
-    ci_clause_chr <- stringr::str_extract(norm_seg_chr, "95% CI:[^)]*")
-    bound_tokens_chr <- if (!is.na(ci_clause_chr)) {
-      stringr::str_extract_all(
-        ci_clause_chr,
-        "(?i)[+-]?\\d[\\d,]*(?:\\.\\d+)?(?:\\s*(?:billion|bn|million|mn|thousand)|[bmk])?\\b"
-      )[[1L]]
+    pre_ci <- stringr::str_remove(
+      seg,
+      "\\((?:[^()]*?(?:CI|UI|CrI)|[^()]*?\\d\\s*(?:to|\\band\\b|;|[\u2013\u2014-])\\s*\\d)[^()]*\\).*$"
+    )
+    pre_ci <- stringr::str_remove(pre_ci, "(?i)\\b(?:95%\\s*)?(?:CI|UI|CrI)[:\\s]+.*$")
+    pre_ci <- stringr::str_remove_all(pre_ci, "\\([^()]*\\)")
+    pre_low <- stringr::str_to_lower(pre_ci)
+    
+    is_savings <- (m_type == "Incremental_Cost") &&
+      stringr::str_detect(pre_low, neg_pat) &&
+      !stringr::str_detect(pre_low, "\\b(?:lower\\s+bound|less\\s+than)\\b")
+    
+    pt_mult <- get_trailing_mult_dbl(pre_ci)
+    pt_val  <- get_scaled_number_dbl(pre_ci)
+    if (!is.na(pt_val) && is_savings) pt_val <- -pt_val
+    
+    ci_ls <- get_interval_bounds_ls(
+      txt        = seg,
+      is_savings = is_savings,
+      pt_val     = pt_val,
+      pt_mult    = pt_mult
+    )
+    if (is.na(pt_val) && is.na(ci_ls$lo_st) && is.na(ci_ls$hi_st)) return(NULL)
+    
+    cost_sub <- if (m_type == "Incremental_Cost") {
+      sl <- stringr::str_to_lower(seg)
+      if (stringr::str_detect(sl, hc_pat) ||
+          stringr::str_detect(sl, "health[-\\s]?care|health\\s+sector|medical|hospital")) {
+        "healthcare_utilisation"
+      } else if (stringr::str_detect(sl, "\\btotal\\b")) {
+        "total"
+      } else {
+        "unspecified"
+      }
     } else {
-      character(0)
-    }
-    if (length(bound_tokens_chr) > 0L && bound_tokens_chr[1L] == "95") {
-      bound_tokens_chr <- bound_tokens_chr[-1L]
-    }
-    
-    lo_mult <- if (length(bound_tokens_chr) >= 1L) detect_multiplier_num(bound_tokens_chr[1L]) else 1
-    hi_mult <- if (length(bound_tokens_chr) >= 2L) detect_multiplier_num(bound_tokens_chr[2L]) else lo_mult
-    
-    clean_chr <- stringr::str_replace_all(
-      norm_seg_chr,
-      "(?i)(?<=\\d)(?:\\s*(?:billion|bn|million|mn|thousand)|[bmk])\\b",
-      ""
-    )
-    
-    bounds_tb <- get_uncertainty_bounds_from_text(clean_chr)
-    
-    pt_mult <- detect_multiplier_num(seg_chr)
-    if (lo_mult == 1 && pt_mult > 1 && !is.na(bounds_tb$CI_Lower) && abs(bounds_tb$CI_Lower) < 1e4) {
-      lo_mult <- pt_mult
-    }
-    if (hi_mult == 1 && pt_mult > 1 && !is.na(bounds_tb$CI_Upper) && abs(bounds_tb$CI_Upper) < 1e4) {
-      hi_mult <- pt_mult
-    }
-    
-    lo_val <- ifelse(!is.na(bounds_tb$CI_Lower), bounds_tb$CI_Lower * lo_mult, NA_real_)
-    hi_val <- ifelse(!is.na(bounds_tb$CI_Upper), bounds_tb$CI_Upper * hi_mult, NA_real_)
-    lo_st  <- transform_to_normalize_metric_boundary(bounds_tb$CI_Lower_Status, metric_role_chr)
-    hi_st  <- transform_to_normalize_metric_boundary(bounds_tb$CI_Upper_Status, metric_role_chr)
-    
-    if (negate_savings_lgl && !is.na(lo_val) && !is.na(hi_val)) {
-      old_lo <- lo_val
-      lo_val <- -hi_val
-      hi_val <- -old_lo
+      NA_character_
     }
     
     tibble::tibble(
-      CI_Lower = lo_val,
-      CI_Upper = hi_val,
-      CI_Lower_Status = lo_st,
-      CI_Upper_Status = hi_st
+      Paper_id = pid,
+      Metric_Type = m_type,
+      Cost_Subtype = cost_sub,
+      CE_Subtype = NA_character_,
+      Ext_Analysis_Type = cur_analysis,
+      Ext_Perspective = seg_persp,
+      Ext_Time_Horizon = seg_horiz,
+      Ext_Intervention = cur_int,
+      Ext_Comparator = cur_comp,
+      Ext_Outcome_Measure = if (m_type == "Incremental_Outcome") seg_meas else NA_character_,
+      Ext_Point_Estimate = pt_val,
+      Ext_CI_Lower = ci_ls$lo,
+      Ext_CI_Upper = ci_ls$hi,
+      Ext_CI_Lower_Status = ci_ls$lo_st,
+      Ext_CI_Upper_Status = ci_ls$hi_st,
+      Ext_Metric_Text = raw_line
     )
   }
   
-  split_metric_subunits <- function(line_chr, is_cost_lgl, header_meas_chr = NA_character_) {
-    segs_chr <- stringr::str_squish(unlist(stringr::str_split(line_chr, "\\s*;\\s*")))
-    segs_chr <- segs_chr[segs_chr != "" & !stringr::str_detect(segs_chr, ce_clause_re_chr)]
-    if (length(segs_chr) == 0L) {
-      return(tibble::tibble(sub_text = character(), inherited_meas = character()))
-    }
+  get_paper_lines_tb <- function(pid, raw_txt) {
+    if (is.na(raw_txt) || !nzchar(stringr::str_squish(raw_txt))) return(empty_ext_tb)
     
-    if (is_cost_lgl) {
-      segs_chr <- prioritize_cost_segments(segs_chr)
-      return(tibble::tibble(sub_text = segs_chr, inherited_meas = NA_character_))
-    }
-    
-    out_ls <- list()
-    for (seg in segs_chr) {
-      units_chr <- seg %>%
-        stringr::str_split("(?i)(?<=\\))\\s+and\\s+|(?<=\\))\\.\\s+(?=\\d)") %>%
-        unlist() %>%
-        stringr::str_squish()
-      units_chr <- units_chr[units_chr != "" & !stringr::str_detect(units_chr, ce_clause_re_chr)]
-      
-      running_meas_chr <- header_meas_chr
-      for (u in units_chr) {
-        u_meas_chr <- match_ontology_first(u, ontology_ls$outcome_measures_tb)
-        if (!is.na(u_meas_chr)) running_meas_chr <- u_meas_chr
-        out_ls[[length(out_ls) + 1L]] <- tibble::tibble(
-          sub_text = u,
-          inherited_meas = running_meas_chr
-        )
-      }
-    }
-    if (length(out_ls) == 0L) {
-      return(tibble::tibble(sub_text = character(), inherited_meas = character()))
-    }
-    dplyr::bind_rows(out_ls)
-  }
-  
-  # Replace extract_lines() inside get_cost_outcome_results_from_extended_tb()
-  extract_lines <- function(raw_txt) {
     lines_chr <- stringr::str_squish(unlist(stringr::str_split(raw_txt, "\\r?\\n")))
-    lines_chr <- lines_chr[lines_chr != ""]
+    lines_chr <- lines_chr[nzchar(lines_chr)]
     
-    cur_persp_chr    <- NA_character_
-    cur_horiz_chr    <- NA_character_
-    cur_int_chr      <- NA_character_
-    cur_comp_chr     <- NA_character_
-    cur_analysis_chr <- "Base_Case"
-    alias_map_chr    <- character(0)
-    last_cost_tb     <- NULL
-    last_out_tb      <- NULL
-    rows_ls <- list()
-    
-    expand_alias_chr <- function(lbl_chr) {
-      if (is.na(lbl_chr) || length(alias_map_chr) == 0L) return(lbl_chr)
-      key_chr <- stringr::str_to_lower(lbl_chr)
-      if (key_chr %in% names(alias_map_chr)) return(alias_map_chr[[key_chr]])
-      lbl_chr
-    }
-    
-    section_hdr_re <- "(?i)^(?:base[- ]?case|main|primary|secondary|sensitivity|probabilistic|deterministic|psa|dsa|subgroup|scenario|threshold|summary|overall|results?|economic|cost[- ]?effectiveness|cost[- ]?utility|model)\\b"
+    cur_analysis <- "Base_Case"
+    cur_persp    <- NA_character_
+    cur_horiz    <- NA_character_
+    cur_int      <- NA_character_
+    cur_comp     <- NA_character_
+    rows_ls      <- list()
     
     for (ln in lines_chr) {
-      low_ln <- stringr::str_to_lower(ln)
+      ln_low <- stringr::str_to_lower(ln)
       
-      is_metric_or_note_ln <- stringr::str_detect(
-        low_ln,
-        "^(incremental|icer|icur|cost|probability|ratio|wtp|roi|inmb|nmb|net|note|none|the authors)\\b"
-      ) || stringr::str_detect(low_ln, "\\b(90%|95%|99%)\\s*(cr?i|ui|ci)\\b")
-      
-      # 0. Track Base-Case vs Sensitivity/Scenario section headers
-      if (!is_metric_or_note_ln && stringr::str_length(ln) <= 80L) {
-        if (stringr::str_detect(low_ln, "^(sensitivity|probabilistic|deterministic|psa|dsa|scenario|threshold)\\b")) {
-          cur_analysis_chr <- "Sensitivity"
-          next
-        } else if (stringr::str_detect(low_ln, "^base[- ]?case\\b")) {
-          cur_analysis_chr <- "Base_Case"
-          next
-        }
+      if (stringr::str_detect(ln_low, "\\bsensitivity\\s+analys|\\bscenario\\s+analys|\\bsubgroup\\s+analys|\\bthreshold\\s+analys|\\bdsa\\b|\\bpsa\\b")) {
+        cur_analysis <- "Sensitivity"
+      } else if (stringr::str_detect(ln_low, "\\bbase[-\\s]?case\\b|\\bprimary\\s+analys")) {
+        cur_analysis <- "Base_Case"
       }
       
-      # 1. Perspective header
-      no_parens_ln <- stringr::str_remove_all(ln, "\\([^)]*\\)")
-      has_vs_tok   <- stringr::str_detect(stringr::str_to_lower(no_parens_ln), "\\s+(?:vs\\.?|versus)\\s+")
-      persp_hit    <- match_ontology_first(ln, ontology_ls$perspectives_tb)
+      has_num <- stringr::str_detect(ln, "\\d")
       
-      is_persp_hdr <- !is_metric_or_note_ln &&
-        !has_vs_tok &&
-        stringr::str_length(ln) <= 95L &&
-        !stringr::str_detect(ln, "\\d") &&
-        !is.na(persp_hit)
-      
-      if (is_persp_hdr) {
-        cur_persp_chr    <- persp_hit
-        cur_int_chr      <- NA_character_
-        cur_comp_chr     <- NA_character_
-        cur_analysis_chr <- "Base_Case"
+      if (!has_num && !is.na(get_perspective_chr(ln)) &&
+          stringr::str_detect(ln_low, "^(?:(?:mental\\s+)?health[-\\s]?care(?:\\s+sector|\\s+system|\\s+payer|\\s+provider)?|health\\s+sector|societal|payer|third[-\\s]?party|government|public\\s+sector)(?:\\s+perspective)?(?:\\s*\\([^()]*\\))?[:\\s]*$")) {
+        cur_persp <- get_perspective_chr(ln)
         next
       }
       
-      # 2. Standalone horizon header
-      is_horiz_hdr <- !is_metric_or_note_ln &&
-        stringr::str_detect(low_ln, "\\b\\d+\\s*[- ]?(months?|years?)\\b.*\\b(follow[- ]?up|horizon|effect)\\b|^\\d+\\s*[- ]?(months?|years?)\\b|\\blifetime\\b") &&
-        !is.na(normalize_horizon_chr(ln))
-      
-      if (is_horiz_hdr) {
-        cur_horiz_chr <- normalize_horizon_chr(ln)
-        if (stringr::str_detect(low_ln, "^\\d+\\s*[- ]?(months?|years?)\\s+follow[- ]?up\\b")) {
-          cur_persp_chr <- NA_character_
-          cur_int_chr   <- NA_character_
-          cur_comp_chr  <- NA_character_
-        }
+      if (!stringr::str_detect(ln_low, "\\b(?:cost|outcome|qaly|daly|lyg|icer|savings|ratio)\\b") &&
+          !stringr::str_detect(ln, curr_pat) &&
+          stringr::str_detect(ln_low, "^(?:(?:time\\s+horizon|follow[-\\s]?up)[:\\s]+)?(?:\\d+(?:\\.\\d+)?[-\\s]?(?:year|yr|month|mo|week|wk|day)s?|lifetime|life[-\\s]?time)(?:\\s+(?:time\\s+horizon|horizon|follow[-\\s]?up))?(?:\\s*\\([^()]*\\))?[:\\s]*$")) {
+        h_det <- get_horizon_chr(ln)
+        if (!is.na(h_det)) cur_horiz <- h_det
         next
       }
       
-      # 3. Comparison header ("A vs B")
-      no_parens_ln <- stringr::str_remove_all(ln, "\\([^)]*\\)")
-      is_vs_hdr <- !is_metric_or_note_ln &&
-        stringr::str_length(ln) <= 140L &&
-        stringr::str_detect(stringr::str_to_lower(no_parens_ln), "\\s+(?:vs\\.?|versus)\\s+")
-      
-      if (is_vs_hdr) {
-        vs_parts <- stringr::str_split(ln, "(?i)\\s+(?:vs\\.?|versus)\\s+", n = 2L)[[1L]]
-        if (length(vs_parts) == 2L) {
-          raw_int  <- clean_header_chr(vs_parts[1L])
-          raw_comp <- clean_header_chr(vs_parts[2L])
-          for (arm_lbl in c(raw_int, raw_comp)) {
-            m_grp <- stringr::str_match(arm_lbl, "^(Group\\s*\\d+|Arm\\s*\\d+)\\s*\\(([^)]+)\\)$")
-            if (!is.na(m_grp[1, 2])) alias_map_chr[[stringr::str_to_lower(m_grp[1, 2])]] <- arm_lbl
-          }
-          cur_int_chr  <- expand_alias_chr(raw_int)
-          cur_comp_chr <- expand_alias_chr(raw_comp)
-          next
-        }
-      }
-      
-      is_cost_ln <- stringr::str_detect(low_ln, cost_hdr_re_chr)
-      is_out_ln  <- stringr::str_detect(low_ln, out_hdr_re_chr)
-      
-      # 4. Inline multi-metric line ("<Intervention>: +A$2,074, +0.06 QALYs, ICER ...")
-      is_inline_multi <- !is_metric_or_note_ln && !is_cost_ln && !is_out_ln &&
-        stringr::str_detect(ln, paste0("^[^:]+:\\s*[+-]?", curr_re_chr, "\\s*\\d")) &&
-        stringr::str_detect(low_ln, "\\b(qalys?|dalys?|icer)\\b")
-      
-      if (is_inline_multi) {
-        parts <- stringr::str_split(ln, ":\\s*", n = 2L)[[1L]]
-        inline_int <- clean_header_chr(parts[1L])
-        comma_segs <- stringr::str_squish(unlist(stringr::str_split(parts[2L], ",\\s+")))
-        
-        for (cs in comma_segs) {
-          low_cs <- stringr::str_to_lower(cs)
-          if (stringr::str_detect(low_cs, ce_clause_re_chr)) next
-          
-          if (stringr::str_detect(cs, paste0("^[+-]?", curr_re_chr, "\\s*\\d"))) {
-            ci_tb <- parse_segment_ci(cs, "cost")
-            rows_ls[[length(rows_ls) + 1L]] <- tibble::tibble(
-              Ext_Analysis_Type = cur_analysis_chr,
-              Ext_Perspective = cur_persp_chr,
-              Ext_Time_Horizon = cur_horiz_chr,
-              Ext_Intervention = inline_int,
-              Ext_Comparator = cur_comp_chr,
-              Ext_Outcome_Measure = NA_character_,
-              Ext_Point_Estimate = extract_point_estimate_num(cs),
-              Cost_Subtype = "total",
-              Metric_Type = "Incremental_Cost",
-              Ext_CI_Lower = ci_tb$CI_Lower,
-              Ext_CI_Upper = ci_tb$CI_Upper,
-              Ext_CI_Lower_Status = ci_tb$CI_Lower_Status,
-              Ext_CI_Upper_Status = ci_tb$CI_Upper_Status,
-              Ext_Metric_Text = ln
-            )
-          } else if (!is.na(match_ontology_first(cs, ontology_ls$outcome_measures_tb))) {
-            ci_tb <- parse_segment_ci(cs, "outcome")
-            rows_ls[[length(rows_ls) + 1L]] <- tibble::tibble(
-              Ext_Analysis_Type = cur_analysis_chr,
-              Ext_Perspective = cur_persp_chr,
-              Ext_Time_Horizon = cur_horiz_chr,
-              Ext_Intervention = inline_int,
-              Ext_Comparator = cur_comp_chr,
-              Ext_Outcome_Measure = match_ontology_first(cs, ontology_ls$outcome_measures_tb),
-              Ext_Point_Estimate = extract_point_estimate_num(cs),
-              Cost_Subtype = NA_character_,
-              Metric_Type = "Incremental_Outcome",
-              Ext_CI_Lower = ci_tb$CI_Lower,
-              Ext_CI_Upper = ci_tb$CI_Upper,
-              Ext_CI_Lower_Status = ci_tb$CI_Lower_Status,
-              Ext_CI_Upper_Status = ci_tb$CI_Upper_Status,
-              Ext_Metric_Text = ln
-            )
-          }
-        }
+      if (!stringr::str_detect(ln_low, "^(?:incremental|cost|outcome|icer|icur|inmb|nmb|roi|bcr)\\b") &&
+          stringr::str_detect(ln, "(?i)\\b(?:vs\\.?|versus|compared\\s+to)\\b") &&
+          !stringr::str_detect(ln, "(?i)\\b95%\\s*(?:CI|UI)\\b")) {
+        vs_parts <- stringr::str_split(ln, "(?i)\\s+(?:vs\\.?|versus|compared\\s+to)\\s+", n = 2L)[[1L]]
+        cur_int  <- get_cleaned_header_chr(vs_parts[1L])
+        cur_comp <- get_cleaned_header_chr(vs_parts[2L])
         next
       }
       
-      # 5. Standalone intervention/subgroup subheading (short non-sentence line without result numbers)
-      is_standalone_subhdr <- !is_metric_or_note_ln && !is_cost_ln && !is_out_ln &&
-        stringr::str_length(ln) <= 100L &&
-        !stringr::str_detect(ln, "\\.$") &&
-        !stringr::str_detect(ln, "^[\\(\\[\\d•*-]") &&
-        !stringr::str_detect(ln, section_hdr_re) &&
-        stringr::str_detect(ln, "[A-Za-z]{2,}")
-      
-      if (is_standalone_subhdr) {
-        cur_int_chr <- clean_header_chr(ln)
-        next
-      }
-      
-      if (is_cost_ln || is_out_ln) {
-        if (stringr::str_detect(low_ln, ":\\s*as\\s+above\\b")) {
-          carry_tb <- if (is_cost_ln) last_cost_tb else last_out_tb
-          if (!is.null(carry_tb) && nrow(carry_tb) > 0L) {
-            rows_ls[[length(rows_ls) + 1L]] <- carry_tb %>%
-              dplyr::mutate(
-                Ext_Analysis_Type = cur_analysis_chr,
-                Ext_Perspective = cur_persp_chr,
-                Ext_Intervention = dplyr::coalesce(cur_int_chr, .data$Ext_Intervention),
-                Ext_Comparator = dplyr::coalesce(cur_comp_chr, .data$Ext_Comparator)
-              )
-          }
-          next
-        }
-        
-        role_chr <- if (is_cost_ln) "cost" else "outcome"
-        type_chr <- if (is_cost_ln) "Incremental_Cost" else "Incremental_Outcome"
-        hdr_chr  <- stringr::str_extract(ln, "^[^:]+")
-        hdr_meas <- if (is_out_ln) match_ontology_first(hdr_chr, ontology_ls$outcome_measures_tb) else NA_character_
-        neg_sav  <- is_cost_ln && stringr::str_detect(low_ln, "^cost\\s+savings?\\b")
-        
-        cost_subtype_chr <- if (!is_cost_ln) {
-          NA_character_
-        } else if (stringr::str_detect(stringr::str_to_lower(hdr_chr), hc_util_re_chr)) {
-          "healthcare_utilisation"
-        } else if (stringr::str_detect(stringr::str_to_lower(hdr_chr), "\\btotal\\b")) {
-          "total"
+      if (!has_num && !stringr::str_detect(ln_low, "\\b(?:dominant|dominated|nr|not\\s+reported|n/a|ns)\\b") &&
+          nchar(ln) <= 90L && is.na(get_metric_type_chr(ln))) {
+        p_det <- get_perspective_chr(ln)
+        if (!is.na(p_det)) {
+          cur_persp <- p_det
         } else {
-          "unspecified"
+          cur_int <- get_cleaned_header_chr(ln)
         }
-        
-        sub_df <- split_metric_subunits(ln, is_cost_lgl = is_cost_ln, header_meas_chr = hdr_meas)
-        if (nrow(sub_df) == 0L) next
-        
-        block_ls <- vector("list", nrow(sub_df))
-        for (i in seq_len(nrow(sub_df))) {
-          su <- sub_df$sub_text[i]
-          ci_tb <- parse_segment_ci(su, metric_role_chr = role_chr, negate_savings_lgl = neg_sav)
-          block_ls[[i]] <- tibble::tibble(
-            Ext_Analysis_Type = cur_analysis_chr,
-            Ext_Perspective = cur_persp_chr,
-            Ext_Time_Horizon = dplyr::coalesce(normalize_horizon_chr(su), cur_horiz_chr),
-            Ext_Intervention = cur_int_chr,
-            Ext_Comparator = cur_comp_chr,
-            Ext_Outcome_Measure = sub_df$inherited_meas[i],
-            Ext_Point_Estimate = extract_point_estimate_num(su, negate_savings_lgl = neg_sav),
-            Cost_Subtype = cost_subtype_chr,
-            Metric_Type = type_chr,
-            Ext_CI_Lower = ci_tb$CI_Lower,
-            Ext_CI_Upper = ci_tb$CI_Upper,
-            Ext_CI_Lower_Status = ci_tb$CI_Lower_Status,
-            Ext_CI_Upper_Status = ci_tb$CI_Upper_Status,
-            Ext_Metric_Text = su
-          )
-        }
-        
-        block_tb <- dplyr::bind_rows(block_ls)
-        rows_ls[[length(rows_ls) + 1L]] <- block_tb
-        if (is_cost_ln) last_cost_tb <- block_tb else last_out_tb <- block_tb
+        next
       }
+      
+      # Inline arm-prefixed comma-separated metrics (e.g. "TF-CBT: +A$2,051, +0.09 QALYs, ICER A$22,790/QALY")
+      if (stringr::str_detect(ln, "^[^:]{2,70}:\\s*") &&
+          !stringr::str_detect(
+            ln_low,
+            "^(?:incremental|cost|outcome|net|return|benefit|icer|icur|inmb|nmb|inhb|nhb|roi|bcr|base[-\\s]?case|sensitivity|perspective|time\\s+horizon|health\\s+sector|health[-\\s]?care|societal|payer)\\b"
+          ) &&
+          stringr::str_detect(ln, ",\\s+")) {
+        parts <- stringr::str_split(ln, ":\\s*", n = 2L)[[1L]]
+        inline_int <- get_cleaned_header_chr(parts[1L])
+        comma_segs <- stringr::str_squish(unlist(stringr::str_split(parts[2L], ",\\s+")))
+        seg_types  <- vapply(comma_segs, get_metric_type_chr, character(1L), is_inline_arm_seg = TRUE)
+        if (dplyr::n_distinct(seg_types[!is.na(seg_types)]) >= 2L) {
+          for (cseg in comma_segs) {
+            r_tb <- make_single_metric_row_tb(
+              seg = cseg, raw_line = ln, pid = pid,
+              cur_analysis = cur_analysis, cur_persp = cur_persp, cur_horiz = cur_horiz,
+              cur_int = inline_int, cur_comp = cur_comp, is_inline_arm_seg = TRUE
+            )
+            if (!is.null(r_tb)) rows_ls[[length(rows_ls) + 1L]] <- r_tb
+          }
+          next
+        }
+      }
+      
+      # Semicolon-separated multi-metric lines
+      semi_segs <- stringr::str_squish(unlist(stringr::str_split(ln, ";\\s+")))
+      if (length(semi_segs) > 1L && sum(!is.na(vapply(semi_segs, get_metric_type_chr, character(1L)))) > 1L) {
+        for (sseg in semi_segs) {
+          r_tb <- make_single_metric_row_tb(
+            seg = sseg, raw_line = ln, pid = pid,
+            cur_analysis = cur_analysis, cur_persp = cur_persp, cur_horiz = cur_horiz,
+            cur_int = cur_int, cur_comp = cur_comp
+          )
+          if (!is.null(r_tb)) rows_ls[[length(rows_ls) + 1L]] <- r_tb
+        }
+        next
+      }
+      
+      # Compound ") and <num>" outcome lines (e.g. "0.504 PSP points (...) and −0.031 QALYs (...)")
+      and_segs <- stringr::str_squish(unlist(stringr::str_split(
+        ln,
+        "(?<=\\))\\s+and\\s+(?=[+\u2212\u2013-]?\\s*\\d)"
+      )))
+      if (length(and_segs) > 1L &&
+          sum(!is.na(vapply(and_segs, get_metric_type_chr, character(1L)))) > 1L) {
+        for (aseg in and_segs) {
+          r_tb <- make_single_metric_row_tb(
+            seg = aseg, raw_line = ln, pid = pid,
+            cur_analysis = cur_analysis, cur_persp = cur_persp, cur_horiz = cur_horiz,
+            cur_int = cur_int, cur_comp = cur_comp
+          )
+          if (!is.null(r_tb)) rows_ls[[length(rows_ls) + 1L]] <- r_tb
+        }
+        next
+      }
+      
+      r_tb <- make_single_metric_row_tb(
+        seg = ln, raw_line = ln, pid = pid,
+        cur_analysis = cur_analysis, cur_persp = cur_persp, cur_horiz = cur_horiz,
+        cur_int = cur_int, cur_comp = cur_comp
+      )
+      if (!is.null(r_tb)) rows_ls[[length(rows_ls) + 1L]] <- r_tb
     }
     
-    if (length(rows_ls) == 0L) {
-      return(tibble::tibble(
-        Ext_Analysis_Type = character(), Ext_Perspective = character(),
-        Ext_Time_Horizon = character(), Ext_Intervention = character(),
-        Ext_Comparator = character(), Ext_Outcome_Measure = character(),
-        Ext_Point_Estimate = numeric(), Cost_Subtype = character(),
-        Metric_Type = character(), Ext_CI_Lower = numeric(),
-        Ext_CI_Upper = numeric(), Ext_CI_Lower_Status = character(),
-        Ext_CI_Upper_Status = character(), Ext_Metric_Text = character()
-      ))
-    }
-    
+    if (length(rows_ls) == 0L) return(empty_ext_tb)
     dplyr::bind_rows(rows_ls)
   }
   
-  extended_tb %>%
-    dplyr::transmute(
-      Paper_id = as.character(!!id_sym),
-      Raw_Results = as.character(!!res_sym)
-    ) %>%
-    dplyr::filter(!is.na(.data$Raw_Results) & stringr::str_squish(.data$Raw_Results) != "") %>%
-    dplyr::mutate(Parsed_ls = purrr::map(.data$Raw_Results, extract_lines)) %>%
-    dplyr::select(-"Raw_Results") %>%
-    tidyr::unnest("Parsed_ls")
+  purrr::map2_dfr(
+    as.character(extended_tb[[id_col]]),
+    as.character(extended_tb[[txt_col]]),
+    get_paper_lines_tb
+  )
 }
 get_cost_value <- function(
     cost_text_chr
@@ -1433,6 +1741,86 @@ get_cost_value <- function(
   parsed_ls$value
   
 }
+get_currency_code <- function(
+    x_chr,
+    country_chr = NULL,
+    default_dollar_chr = "AUD_BARE_DOLLAR"
+) {
+  x_str <- dplyr::coalesce(as.character(x_chr), "")
+  n     <- length(x_str)
+  
+  ctry_low <- if (is.null(country_chr)) {
+    rep("", n)
+  } else {
+    stringr::str_squish(stringr::str_to_lower(dplyr::coalesce(rep_len(as.character(country_chr), n), "")))
+  }
+  
+  has_intl   <- stringr::str_detect(x_str, "(?i)(?:\\b(?:int|intl|ppp)\\$|\\bI\\$|international\\s+dollars?)")
+  has_aud    <- stringr::str_detect(x_str, "(?i)(?:AU?D\\$|A\\$|AU\\$|\\bAUD\\b)")
+  has_usd    <- stringr::str_detect(x_str, "(?i)(?:USD\\$|US\\$|\\bUSD\\b)")
+  has_gbp    <- stringr::str_detect(x_str, "(?i)(?:£|\\bGBP\\b)")
+  has_eur    <- stringr::str_detect(x_str, "(?i)(?:€|\\bEUR\\b)")
+  has_nzd    <- stringr::str_detect(x_str, "(?i)(?:NZD\\$|NZ\\$|\\bNZD\\b)")
+  has_cad    <- stringr::str_detect(x_str, "(?i)(?:CAD\\$|CA\\$|C\\$|\\bCAD\\b)")
+  has_sgd    <- stringr::str_detect(x_str, "(?i)(?:SGD\\$|S\\$|\\bSGD\\b)")
+  has_hkd    <- stringr::str_detect(x_str, "(?i)(?:HKD\\$|HK\\$|\\bHKD\\b)")
+  has_jpy    <- stringr::str_detect(x_str, "(?i)(?:¥|\\bJPY\\b)")
+  has_cny    <- stringr::str_detect(x_str, "(?i)(?:\\bCNY\\b|\\bRMB\\b)")
+  has_chf    <- stringr::str_detect(x_str, "(?i)\\bCHF\\b")
+  has_sek    <- stringr::str_detect(x_str, "(?i)\\bSEK\\b")
+  has_nok    <- stringr::str_detect(x_str, "(?i)\\bNOK\\b")
+  has_dkk    <- stringr::str_detect(x_str, "(?i)\\bDKK\\b")
+  has_kr_amb <- stringr::str_detect(x_str, "(?i)(?<=\\d|\\s)kr\\b")
+  has_inr    <- stringr::str_detect(x_str, "(?i)(?:₹|\\bINR\\b)")
+  has_krw    <- stringr::str_detect(x_str, "(?i)(?:₩|\\bKRW\\b)")
+  has_other  <- stringr::str_detect(x_str, "(?i)(?:\\bZAR\\b|\\bBRL\\b|R\\$|\\bMXN\\b|\\bPLN\\b|zł|\\bTWD\\b|NT\\$|\\bTHB\\b|฿|\\bMYR\\b)")
+  has_bare_d <- stringr::str_detect(x_str, "(?i)(?<![A-Z])\\$")
+  
+  bare_dollar_code <- dplyr::case_when(
+    !nzchar(ctry_low)                                                ~ default_dollar_chr,
+    stringr::str_detect(ctry_low, "\\baustralia\\b|\\bau\\b")        ~ "AUD_BARE_DOLLAR",
+    stringr::str_detect(ctry_low, "\\busa\\b|\\bu\\.s\\.|united\\s+states") ~ "USD_BARE_DOLLAR",
+    stringr::str_detect(ctry_low, "\\bcanada\\b")                    ~ "CAD_BARE_DOLLAR",
+    stringr::str_detect(ctry_low, "new\\s+zealand|\\bnz\\b")         ~ "NZD_BARE_DOLLAR",
+    stringr::str_detect(ctry_low, "\\bsingapore\\b")                 ~ "SGD_BARE_DOLLAR",
+    stringr::str_detect(ctry_low, "hong\\s+kong")                    ~ "HKD_BARE_DOLLAR",
+    TRUE                                                             ~ "AMBIGUOUS_DOLLAR"
+  )
+  
+  bare_kr_code <- dplyr::case_when(
+    stringr::str_detect(ctry_low, "\\bsweden\\b")  ~ "SEK",
+    stringr::str_detect(ctry_low, "\\bnorway\\b")  ~ "NOK",
+    stringr::str_detect(ctry_low, "\\bdenmark\\b") ~ "DKK",
+    TRUE                                           ~ "AMBIGUOUS_KRONA"
+  )
+  
+  dplyr::case_when(
+    has_intl   ~ "INTL_DOLLAR",
+    has_usd    ~ "USD",
+    has_gbp    ~ "GBP",
+    has_eur    ~ "EUR",
+    has_nzd    ~ "NZD",
+    has_cad    ~ "CAD",
+    has_sgd    ~ "SGD",
+    has_hkd    ~ "HKD",
+    has_jpy    ~ "JPY",
+    has_cny    ~ "CNY",
+    has_chf    ~ "CHF",
+    has_sek    ~ "SEK",
+    has_nok    ~ "NOK",
+    has_dkk    ~ "DKK",
+    has_inr    ~ "INR",
+    has_krw    ~ "KRW",
+    has_other  ~ "OTHER_FX",
+    has_aud    ~ "AUD",
+    has_kr_amb ~ bare_kr_code,
+    has_bare_d ~ bare_dollar_code,
+    TRUE       ~ NA_character_
+  )
+}
+
+
+
 get_detected_dimensions <- function(
     text_chr,
     result_dimension_patterns_ls
@@ -2711,6 +3099,24 @@ get_numeric_result <- function(
   )
   
 }
+get_ontology_outcome_chr <- function(x, ontology_ls = make_he_extraction_ontology_ls()) {
+  if (is.na(x) || !nzchar(stringr::str_squish(x))) return(NA_character_)
+  xl <- stringr::str_to_lower(x)
+  o_tb <- ontology_ls$outcome_measures_tb
+  for (i in seq_len(nrow(o_tb))) {
+    if (stringr::str_detect(xl, o_tb$pattern[i])) return(o_tb$label[i])
+  }
+  NA_character_
+}
+get_ontology_perspective_chr <- function(x, ontology_ls = make_he_extraction_ontology_ls()) {
+  if (is.na(x) || !nzchar(stringr::str_squish(x))) return(NA_character_)
+  xl <- stringr::str_to_lower(x)
+  p_tb <- ontology_ls$perspectives_tb
+  for (i in seq_len(nrow(p_tb))) {
+    if (stringr::str_detect(xl, p_tb$pattern[i])) return(p_tb$label[i])
+  }
+  NA_character_
+}
 get_outcome_blocks <- function(
     text_chr,
     outcome_patterns_ls,
@@ -2965,25 +3371,6 @@ get_outcome_value <- function(
     )
     
   }
-  
-  # dimension_patterns_ls <- list(
-  #   
-  #   QALY =
-  #     "[-−+]?[0-9,.]+\\s+QALYs?",
-  #   
-  #   DALY =
-  #     "[-−+]?[0-9,.]+\\s+DALYs?",
-  #   
-  #   PSP =
-  #     "[-−+]?[0-9,.]+\\s+PSP",
-  #   
-  #   RELAPSE =
-  #     "[-−+]?[0-9,.]+\\s+relapse",
-  #   
-  #   K10 =
-  #     "[-−+]?[0-9,.]+\\s+at\\s+[0-9]+\\s+months|[-−+]?[0-9,.]+\\s+point"
-  #   
-  # )
   
   pattern_chr <-
     
@@ -3549,6 +3936,7 @@ get_prefix_text <- function(
   )
   
 }
+
 get_result_entity_grammar <- function(
     final_result_text_chr
 ) {
@@ -4051,6 +4439,14 @@ get_study_perspective_blocks <- function(
     
   )
   
+}
+get_summary_ce_result_cols <- function(summary_tb) {
+  if (is.null(summary_tb) || ncol(summary_tb) == 0L) return(character(0L))
+  nms <- names(summary_tb)
+  meta_pat <- "(?i)^(?:paper_?id|author|year|title|journal|country|setting|population|target|sample|age|sex|gender|perspective|time_?horizon|horizon|discount|currency|price_?year|intervention|comparator|outcome_?measure|study_?design|model|notes?|comment|source|doi|pmid|url)$"
+  non_meta <- nms[!stringr::str_detect(nms, meta_pat)]
+  ce_cols  <- non_meta[stringr::str_detect(non_meta, "(?i)(?:result|ce|icer|icur|inmb|nmb|roi|cost.?effect)")]
+  if (length(ce_cols) > 0L) ce_cols else non_meta[vapply(summary_tb[non_meta], is.character, logical(1L))]
 }
 get_temporal_results <- function(
     text_chr,
@@ -4844,12 +5240,30 @@ get_variant_segment <- function(
 make_batched_extraction_ls <- function(
     master_tb,
     extended_tb,
+    summary_tb = NULL,
+    ontology_ls = make_he_extraction_ontology_ls(),
     overrides_csv_chr = NULL,
     out_dir_chr = "he_qa_outputs",
-    cost_priority_chr = "total_first",
+    cost_priority_chr = c("total_first", "healthcare_first", "any"),
     backfill_point_estimates_lgl = TRUE,
-    tie_policy_chr = "flag_and_leave_na"
+    tie_policy_chr = c("flag_and_leave_na", "flag_and_take_first")
 ) {
+  if (is.null(ontology_ls)) {
+    ontology_ls <- make_he_extraction_ontology_ls()
+  }
+  if (missing(cost_priority_chr) && !is.null(ontology_ls$cost_priority_chr)) {
+    cost_priority_chr <- ontology_ls$cost_priority_chr
+  }
+  cost_priority_chr <- match.arg(
+    cost_priority_chr,
+    choices = c("total_first", "healthcare_first", "any")
+  )
+  tie_policy_chr <- match.arg(
+    tie_policy_chr,
+    choices = c("flag_and_leave_na", "flag_and_take_first")
+  )
+  ontology_ls$cost_priority_chr <- cost_priority_chr
+  
   overrides_tb <- if (!is.null(overrides_csv_chr) && file.exists(overrides_csv_chr)) {
     readr::read_csv(
       overrides_csv_chr,
@@ -4863,10 +5277,12 @@ make_batched_extraction_ls <- function(
   pipe_ls <- make_extraction_results_ls(
     master_tb                    = master_tb,
     extended_tb                  = extended_tb,
+    summary_tb                   = summary_tb,
     cost_priority_chr            = cost_priority_chr,
     backfill_point_estimates_lgl = backfill_point_estimates_lgl,
     tie_policy_chr               = tie_policy_chr,
-    overrides_tb                 = overrides_tb
+    overrides_tb                 = overrides_tb,
+    ontology_ls                  = ontology_ls
   )
   
   unmatched_ext_tb <- make_unmatched_ext_audit_tb(
@@ -4875,16 +5291,25 @@ make_batched_extraction_ls <- function(
   )
   
   flagged_qa_tb <- pipe_ls$qa_audit_tb %>%
-    dplyr::filter(!is.na(.data$QA_Flags))
+    dplyr::filter(!is.na(.data$QA_Flags) & nzchar(.data$QA_Flags))
   
   if (!is.null(out_dir_chr)) {
     dir.create(out_dir_chr, recursive = TRUE, showWarnings = FALSE)
     readr::write_csv(flagged_qa_tb, file.path(out_dir_chr, "qa_flagged_rows.csv"))
     readr::write_csv(unmatched_ext_tb, file.path(out_dir_chr, "unmatched_extended_items.csv"))
     readr::write_csv(pipe_ls$master_ci_tb, file.path(out_dir_chr, "master_ci_enriched.csv"))
+    readr::write_csv(pipe_ls$visual_review_tb, file.path(out_dir_chr, "visual_review.csv"))
   }
   
   m_tb <- pipe_ls$master_ci_tb
+  has_ce_pt <- !is.na(m_tb$Cost_Effectiveness_Value) |
+    dplyr::coalesce(m_tb$Cost_Effectiveness_Status, "") %in% c("Dominant", "Dominated")
+  ce_backfilled_n <- if ("CE_CI_Source" %in% names(m_tb)) {
+    sum(dplyr::coalesce(m_tb$CE_CI_Source, "") == "Extended_Backfill", na.rm = TRUE)
+  } else {
+    0L
+  }
+  
   kpi_tb <- tibble::tibble(
     Total_Rows             = nrow(m_tb),
     Total_Papers           = dplyr::n_distinct(m_tb$Paper_id),
@@ -4892,6 +5317,9 @@ make_batched_extraction_ls <- function(
     Cost_CI_Coverage       = round(100 * mean(!is.na(m_tb$Cost_CI_Lower_Status)), 1),
     Outcome_Point_Coverage = round(100 * mean(!is.na(m_tb$Incremental_Outcome)), 1),
     Outcome_CI_Coverage    = round(100 * mean(!is.na(m_tb$Outcome_CI_Lower_Status)), 1),
+    CE_Point_Coverage      = round(100 * mean(has_ce_pt), 1),
+    CE_CI_Coverage         = round(100 * mean(!is.na(m_tb$CE_CI_Lower_Status)), 1),
+    CE_CI_Backfilled_N     = ce_backfilled_n,
     Flagged_Rows           = nrow(flagged_qa_tb),
     Unmatched_Ext_Items    = nrow(unmatched_ext_tb)
   )
@@ -5132,8 +5560,359 @@ make_ci_qa_audit_tb <- function(
       "Cost_Effectiveness_Value", "Cost_Effectiveness_Status", "CE_CI_Lower", "CE_CI_Upper", "Final_Result_Text"
     )
 }
-
-
+make_cpi_harmonised_ls <- function(
+    he_pipe_ls,
+    paper_cpi_tb = NULL,
+    adjust_costs_lgl = TRUE,
+    adjust_ce_ci_backfill_lgl = TRUE,
+    min_cpi_dbl = 1.015,
+    max_cpi_dbl = 1.80,
+    max_paper_spread_dbl = 0.02,
+    same_scale_tol_dbl = 0.03
+) {
+  m_tb <- he_pipe_ls$master_ci_tb %>%
+    dplyr::mutate(
+      .master_row_id = dplyr::row_number(),
+      Paper_id       = as.character(.data$Paper_id)
+    )
+  
+  # 1. Run inflation audit to obtain native Extended ratios per row
+  infl_ls   <- make_inflation_audit_ls(he_pipe_ls, ratio_tol_dbl = same_scale_tol_dbl)
+  detail_tb <- infl_ls$detail_tb
+  
+  res_col <- intersect(c("Final_Result_Text", "Result_Text", "CE_Result_Text"), names(m_tb))[1L]
+  res_txt <- if (!is.na(res_col)) as.character(m_tb[[res_col]]) else rep(NA_character_, nrow(m_tb))
+  
+  is_dimensionless_ce <- function(x) {
+    stringr::str_detect(
+      stringr::str_to_lower(dplyr::coalesce(as.character(x), "")),
+      "\\b(?:roi|bcr|return\\s+on\\s+investment|benefit[-\\s]?cost\\s+ratio|probability\\s+of\\s+cost)\\b"
+    )
+  }
+  
+  # 2. Derive safe paper-level empirical CPI factors from monetary AUD CE rows
+  ce_emp_tb <- detail_tb %>%
+    dplyr::filter(
+      .data$Metric == "CE",
+      !is.na(.data$Pt_Ratio),
+      .data$Pt_Ratio >= min_cpi_dbl,
+      .data$Pt_Ratio <= max_cpi_dbl,
+      !is_dimensionless_ce(.data$Ext_Metric_Text),
+      !validate_non_aud_currency(.data$Ext_Currency)
+    ) %>%
+    dplyr::group_by(.data$Paper_id) %>%
+    dplyr::summarise(
+      N_CE_Pairs         = dplyr::n(),
+      Emp_CPI_Factor     = stats::median(.data$Pt_Ratio, na.rm = TRUE),
+      Emp_CPI_Spread     = max(.data$Pt_Ratio, na.rm = TRUE) - min(.data$Pt_Ratio, na.rm = TRUE),
+      Any_CI_Disagrees   = any(.data$Inflation_Status %in% c("Point_Adjusted_CI_Unadjusted", "Adjusted_But_CI_Ratio_Differs")),
+      Emp_Factor_Safe    = (.data$Emp_CPI_Spread <= max_paper_spread_dbl) & !.data$Any_CI_Disagrees,
+      .groups            = "drop"
+    )
+  
+  # Combine optional official price-year factors (Tier 1) with empirical factors (Tier 2)
+  all_pids <- tibble::tibble(Paper_id = unique(m_tb$Paper_id))
+  
+  if (!is.null(paper_cpi_tb) && all(c("Paper_id", "CPI_Factor") %in% names(paper_cpi_tb))) {
+    off_tb <- paper_cpi_tb %>%
+      dplyr::transmute(
+        Paper_id       = as.character(.data$Paper_id),
+        Off_CPI_Factor = suppressWarnings(as.numeric(.data$CPI_Factor))
+      ) %>%
+      dplyr::distinct(.data$Paper_id, .keep_all = TRUE)
+  } else {
+    off_tb <- tibble::tibble(Paper_id = character(), Off_CPI_Factor = numeric())
+  }
+  
+  paper_factors_tb <- all_pids %>%
+    dplyr::left_join(off_tb, by = "Paper_id") %>%
+    dplyr::left_join(ce_emp_tb, by = "Paper_id") %>%
+    dplyr::mutate(
+      CPI_Factor_Source = dplyr::case_when(
+        !is.na(.data$Off_CPI_Factor) & .data$Off_CPI_Factor >= min_cpi_dbl & .data$Off_CPI_Factor <= max_cpi_dbl ~ "Official_Price_Year",
+        !is.na(.data$Emp_CPI_Factor) & dplyr::coalesce(.data$Emp_Factor_Safe, FALSE) ~ "Empirical_Paper_CE_Ratio",
+        !is.na(.data$Emp_CPI_Factor) & !dplyr::coalesce(.data$Emp_Factor_Safe, FALSE) ~ "Inconsistent_Skipped",
+        TRUE ~ "None"
+      ),
+      Safe_CPI_Factor = dplyr::case_when(
+        .data$CPI_Factor_Source == "Official_Price_Year"      ~ .data$Off_CPI_Factor,
+        .data$CPI_Factor_Source == "Empirical_Paper_CE_Ratio" ~ .data$Emp_CPI_Factor,
+        TRUE                                                  ~ NA_real_
+      )
+    )
+  
+  fac_map <- stats::setNames(paper_factors_tb$Safe_CPI_Factor, paper_factors_tb$Paper_id)
+  src_map <- stats::setNames(paper_factors_tb$CPI_Factor_Source, paper_factors_tb$Paper_id)
+  
+  # 3. Snapshot pre-adjusted values BEFORE modifying any numeric columns
+  n_rows <- nrow(m_tb)
+  m_tb <- m_tb %>%
+    dplyr::mutate(
+      Cost_Pre_CPI          = suppressWarnings(as.numeric(.data$Incremental_Cost)),
+      Cost_CI_Lower_Pre_CPI = suppressWarnings(as.numeric(.data$Cost_CI_Lower)),
+      Cost_CI_Upper_Pre_CPI = suppressWarnings(as.numeric(.data$Cost_CI_Upper)),
+      CE_Pre_CPI            = suppressWarnings(as.numeric(.data$Cost_Effectiveness_Value)),
+      CE_CI_Lower_Pre_CPI   = suppressWarnings(as.numeric(.data$CE_CI_Lower)),
+      CE_CI_Upper_Pre_CPI   = suppressWarnings(as.numeric(.data$CE_CI_Upper)),
+      CPI_Factor_Applied    = NA_real_,
+      CPI_Factor_Source     = unname(src_map[.data$Paper_id]),
+      Cost_CPI_Adjusted_Lgl = FALSE,
+      CE_CI_CPI_Adjusted_Lgl = FALSE,
+      CPI_Adjustment_Flag   = NA_character_
+    )
+  
+  qa_vec <- if ("QA_Flags" %in% names(m_tb)) as.character(m_tb$QA_Flags) else rep(NA_character_, n_rows)
+  skipped_ls <- list()
+  
+  append_flag <- function(existing, new_flag) {
+    if (is.na(existing) || !nzchar(existing)) return(new_flag)
+    parts <- unique(c(unlist(stringr::str_split(existing, ";\\s*")), new_flag))
+    paste(parts[nzchar(parts)], collapse = "; ")
+  }
+  
+  # 4. Apply safe CPI harmonisation row-by-row
+  for (i in seq_len(n_rows)) {
+    pid      <- m_tb$Paper_id[i]
+    fac      <- unname(fac_map[[pid]])
+    fac_src  <- unname(src_map[[pid]])
+    row_qa   <- dplyr::coalesce(qa_vec[i], "")
+    row_flgs <- character()
+    
+    ext_cost_txt <- if ("Matched_Cost_Ext_Text" %in% names(m_tb)) as.character(m_tb$Matched_Cost_Ext_Text[i]) else NA_character_
+    ext_ce_txt   <- if ("Matched_CE_Ext_Text" %in% names(m_tb))   as.character(m_tb$Matched_CE_Ext_Text[i])   else NA_character_
+    
+    is_non_aud <- stringr::str_detect(row_qa, "NON_AUD_CURRENCY") ||
+      validate_non_aud_currency(get_currency_code(ext_cost_txt)) ||
+      validate_non_aud_currency(get_currency_code(ext_ce_txt)) ||
+      validate_non_aud_currency(get_currency_code(res_txt[i]))
+    
+    if (is_non_aud) next
+    
+    # --- A. Adjust unadjusted Incremental_Cost & Cost CIs to common price year ---
+    if (adjust_costs_lgl && !is.na(m_tb$Cost_Pre_CPI[i])) {
+      cost_pt_src <- if ("Cost_Point_Source" %in% names(m_tb)) dplyr::coalesce(as.character(m_tb$Cost_Point_Source[i]), "") else ""
+      cost_ci_src <- if ("Cost_CI_Source" %in% names(m_tb))    dplyr::coalesce(as.character(m_tb$Cost_CI_Source[i]), "")    else ""
+      ext_c_pt    <- if ("Ext_Matched_Cost" %in% names(m_tb))  suppressWarnings(as.numeric(m_tb$Ext_Matched_Cost[i]))       else NA_real_
+      
+      # Check whether Cost is still on original study-year scale (not sign-flipped or already adjusted)
+      cost_sign_ok <- is.na(ext_c_pt) || (m_tb$Cost_Pre_CPI[i] * ext_c_pt >= 0)
+      cost_on_study_year <- (cost_pt_src == "Extended_Backfill") ||
+        (!is.na(ext_c_pt) && abs(ext_c_pt) > 1e-6 &&
+           abs((m_tb$Cost_Pre_CPI[i] / ext_c_pt) - 1) <= same_scale_tol_dbl) ||
+        (fac_src == "Official_Price_Year" && !stringr::str_detect(row_qa, "COST_MASTER_EXT_DISAGREE"))
+      
+      cost_blocked <- stringr::str_detect(row_qa, "COST_MASTER_EXT_DISAGREE|COST_POINT_OUTSIDE_CI") || !cost_sign_ok
+      
+      if (!is.na(fac) && cost_on_study_year && !cost_blocked) {
+        m_tb$Incremental_Cost[i]      <- round(m_tb$Cost_Pre_CPI[i] * fac, 2L)
+        m_tb$Cost_CPI_Adjusted_Lgl[i] <- TRUE
+        m_tb$CPI_Factor_Applied[i]    <- round(fac, 4L)
+        row_flgs <- c(row_flgs, "COST_PT_CPI_ADJUSTED")
+        
+        if (identical(as.character(m_tb$Cost_CI_Lower_Status[i]), "Numeric") && !is.na(m_tb$Cost_CI_Lower_Pre_CPI[i])) {
+          m_tb$Cost_CI_Lower[i] <- round(m_tb$Cost_CI_Lower_Pre_CPI[i] * fac, 2L)
+        }
+        if (identical(as.character(m_tb$Cost_CI_Upper_Status[i]), "Numeric") && !is.na(m_tb$Cost_CI_Upper_Pre_CPI[i])) {
+          m_tb$Cost_CI_Upper[i] <- round(m_tb$Cost_CI_Upper_Pre_CPI[i] * fac, 2L)
+        }
+        if (identical(as.character(m_tb$Cost_CI_Lower_Status[i]), "Numeric") ||
+            identical(as.character(m_tb$Cost_CI_Upper_Status[i]), "Numeric")) {
+          row_flgs <- c(row_flgs, "COST_CI_CPI_ADJUSTED")
+        }
+      } else if (fac_src == "Inconsistent_Skipped" && cost_on_study_year && !cost_blocked) {
+        skipped_ls[[length(skipped_ls) + 1L]] <- tibble::tibble(
+          Paper_id = pid, Metric = "Cost",
+          Reason = "Inconsistent empirical CPI factor across paper CE rows",
+          Pre_CPI_Pt = m_tb$Cost_Pre_CPI[i]
+        )
+      } else if (!is.na(fac) && !cost_sign_ok) {
+        skipped_ls[[length(skipped_ls) + 1L]] <- tibble::tibble(
+          Paper_id = pid, Metric = "Cost",
+          Reason = "Sign mismatch between Master and Extended cost",
+          Pre_CPI_Pt = m_tb$Cost_Pre_CPI[i]
+        )
+      }
+    }
+    
+    # --- B. Adjust numeric CE CI bounds backfilled from unadjusted Extended ---
+    ce_ci_src <- if ("CE_CI_Source" %in% names(m_tb)) dplyr::coalesce(as.character(m_tb$CE_CI_Source[i]), "") else ""
+    ce_is_dimless <- is_dimensionless_ce(ext_ce_txt) || is_dimensionless_ce(res_txt[i])
+    has_num_ce_ci <- identical(as.character(m_tb$CE_CI_Lower_Status[i]), "Numeric") ||
+      identical(as.character(m_tb$CE_CI_Upper_Status[i]), "Numeric")
+    
+    if (adjust_ce_ci_backfill_lgl && ce_ci_src == "Extended_Backfill" && has_num_ce_ci && !ce_is_dimless) {
+      # Only scale when the backfilled text actually came from native Extended (not already-adjusted Summary)
+      ext_ce_pt <- if ("Ext_Matched_CE" %in% names(m_tb)) suppressWarnings(as.numeric(m_tb$Ext_Matched_CE[i])) else NA_real_
+      m_ce_pt   <- m_tb$CE_Pre_CPI[i]
+      row_ce_ratio <- if (!is.na(m_ce_pt) && !is.na(ext_ce_pt) && abs(ext_ce_pt) > 1e-6) m_ce_pt / ext_ce_pt else NA_real_
+      
+      ce_needs_scaling <- !is.na(row_ce_ratio) && row_ce_ratio >= min_cpi_dbl && row_ce_ratio <= max_cpi_dbl
+      
+      if (ce_needs_scaling && !is.na(fac)) {
+        new_lo <- if (identical(as.character(m_tb$CE_CI_Lower_Status[i]), "Numeric") && !is.na(m_tb$CE_CI_Lower_Pre_CPI[i])) {
+          round(m_tb$CE_CI_Lower_Pre_CPI[i] * fac, 2L)
+        } else {
+          m_tb$CE_CI_Lower[i]
+        }
+        new_hi <- if (identical(as.character(m_tb$CE_CI_Upper_Status[i]), "Numeric") && !is.na(m_tb$CE_CI_Upper_Pre_CPI[i])) {
+          round(m_tb$CE_CI_Upper_Pre_CPI[i] * fac, 2L)
+        } else {
+          m_tb$CE_CI_Upper[i]
+        }
+        
+        # Verify scaled bounds still bracket the Master CE point estimate
+        pt_brackets <- TRUE
+        if (!is.na(m_ce_pt) && identical(as.character(m_tb$CE_CI_Lower_Status[i]), "Numeric") && !is.na(new_lo)) {
+          pt_brackets <- pt_brackets && (m_ce_pt >= new_lo - max(1, 0.01 * abs(m_ce_pt)))
+        }
+        if (!is.na(m_ce_pt) && identical(as.character(m_tb$CE_CI_Upper_Status[i]), "Numeric") && !is.na(new_hi)) {
+          pt_brackets <- pt_brackets && (m_ce_pt <= new_hi + max(1, 0.01 * abs(m_ce_pt)))
+        }
+        
+        if (pt_brackets) {
+          m_tb$CE_CI_Lower[i]            <- new_lo
+          m_tb$CE_CI_Upper[i]            <- new_hi
+          m_tb$CE_CI_Source[i]           <- "Extended_Backfill_CPI_Adjusted"
+          m_tb$CE_CI_CPI_Adjusted_Lgl[i] <- TRUE
+          m_tb$CPI_Factor_Applied[i]     <- round(fac, 4L)
+          row_flgs <- c(row_flgs, "CE_CI_CPI_ADJUSTED")
+        } else {
+          qa_vec[i] <- append_flag(qa_vec[i], "CE_CI_CPI_SCALING_FAILED_BRACKET")
+          skipped_ls[[length(skipped_ls) + 1L]] <- tibble::tibble(
+            Paper_id = pid, Metric = "CE_CI",
+            Reason = "Scaled CI failed point-inside-CI bracket test",
+            Pre_CPI_Pt = m_ce_pt
+          )
+        }
+      } else if (ce_needs_scaling && is.na(fac)) {
+        qa_vec[i] <- append_flag(qa_vec[i], "CE_BACKFILL_CPI_SKIPPED_INCONSISTENT")
+        skipped_ls[[length(skipped_ls) + 1L]] <- tibble::tibble(
+          Paper_id = pid, Metric = "CE_CI",
+          Reason = "Backfilled CE CI appears unadjusted but paper CPI factor is inconsistent",
+          Pre_CPI_Pt = m_ce_pt
+        )
+      }
+    }
+    
+    if (length(row_flgs) > 0L) {
+      m_tb$CPI_Adjustment_Flag[i] <- paste(unique(row_flgs), collapse = "; ")
+    }
+  }
+  
+  m_tb$QA_Flags <- qa_vec
+  
+  cpi_changes_tb <- m_tb %>%
+    dplyr::filter(.data$Cost_CPI_Adjusted_Lgl | .data$CE_CI_CPI_Adjusted_Lgl) %>%
+    dplyr::select(
+      dplyr::any_of(c(
+        "Paper_id", "Perspective", "Time_Horizon", "Outcome_Measure",
+        "CPI_Factor_Applied", "CPI_Factor_Source", "CPI_Adjustment_Flag",
+        "Cost_Pre_CPI", "Incremental_Cost",
+        "Cost_CI_Lower_Pre_CPI", "Cost_CI_Upper_Pre_CPI", "Cost_CI_Lower", "Cost_CI_Upper",
+        "CE_Pre_CPI", "CE_CI_Lower_Pre_CPI", "CE_CI_Upper_Pre_CPI", "CE_CI_Lower", "CE_CI_Upper"
+      ))
+    )
+  
+  cpi_skipped_tb <- if (length(skipped_ls) > 0L) {
+    dplyr::bind_rows(skipped_ls)
+  } else {
+    tibble::tibble(Paper_id = character(), Metric = character(), Reason = character(), Pre_CPI_Pt = numeric())
+  }
+  
+  out_ls <- he_pipe_ls
+  out_ls$master_ci_tb         <- dplyr::select(m_tb, -".master_row_id")
+  out_ls$cpi_paper_factors_tb <- paper_factors_tb
+  out_ls$cpi_changes_tb       <- cpi_changes_tb
+  out_ls$cpi_skipped_tb       <- cpi_skipped_tb
+  out_ls
+}
+make_currency_audit_ls <- function(he_pipe_ls) {
+  qa_vec <- if ("QA_Flags" %in% names(he_pipe_ls$master_ci_tb)) {
+    as.character(he_pipe_ls$master_ci_tb$QA_Flags)
+  } else if (!is.null(he_pipe_ls$qa_audit_tb) && "QA_Flags" %in% names(he_pipe_ls$qa_audit_tb)) {
+    as.character(he_pipe_ls$qa_audit_tb$QA_Flags)
+  } else {
+    rep(NA_character_, nrow(he_pipe_ls$master_ci_tb))
+  }
+  
+  master_tb <- he_pipe_ls$master_ci_tb %>%
+    dplyr::mutate(
+      .master_row_id = dplyr::row_number(),
+      Paper_id       = as.character(.data$Paper_id),
+      QA_Flags       = dplyr::coalesce(qa_vec, "")
+    )
+  
+  vis_tb <- he_pipe_ls$visual_review_tb %>%
+    dplyr::mutate(
+      .master_row_id = ceiling(dplyr::row_number() / 3),
+      Paper_id       = as.character(.data$Paper_id)
+    )
+  
+  if (!"Raw_Summary_CE_Text" %in% names(vis_tb)) vis_tb$Raw_Summary_CE_Text <- NA_character_
+  if (!"Raw_Extended_Text" %in% names(vis_tb))   vis_tb$Raw_Extended_Text   <- NA_character_
+  
+  # 1. Rows containing any genuine non-AUD currency token (USD, GBP, EUR, NZD, CAD, etc.)
+  non_aud_tb <- vis_tb %>%
+    dplyr::left_join(
+      dplyr::select(master_tb, ".master_row_id", "QA_Flags"),
+      by = ".master_row_id"
+    ) %>%
+    dplyr::mutate(
+      Extracted_Curr = get_currency_code(.data$Source_Text),
+      Summary_Curr   = get_currency_code(.data$Raw_Summary_CE_Text),
+      Extended_Curr  = get_currency_code(.data$Raw_Extended_Text),
+      Has_Non_AUD    = validate_non_aud_currency(.data$Extracted_Curr) |
+        validate_non_aud_currency(.data$Summary_Curr) |
+        validate_non_aud_currency(.data$Extended_Curr)
+    ) %>%
+    dplyr::filter(.data$Has_Non_AUD) %>%
+    dplyr::select(
+      "Paper_id",
+      "Metric",
+      "Context",
+      "Extracted",
+      "Extracted_Curr",
+      "Summary_Curr",
+      "Extended_Curr",
+      "QA_Flags",
+      "Source_Text"
+    )
+  
+  # 2. Cost rows flagged for Master vs Extended disagreement or point outside CI
+  cost_vis_tb <- vis_tb %>%
+    dplyr::filter(.data$Metric == "1_Cost") %>%
+    dplyr::select(".master_row_id", "Context", "Comparison", "Vis_Cost_Extracted" = "Extracted")
+  
+  cost_disagree_tb <- master_tb %>%
+    dplyr::filter(
+      stringr::str_detect(.data$QA_Flags, "COST_MASTER_EXT_DISAGREE|COST_POINT_OUTSIDE_CI")
+    ) %>%
+    dplyr::left_join(cost_vis_tb, by = ".master_row_id") %>%
+    dplyr::mutate(
+      Master_Cost = suppressWarnings(as.numeric(.data$Master_Orig_Cost)),
+      Ext_Cost    = suppressWarnings(as.numeric(.data$Ext_Matched_Cost)),
+      Ratio       = dplyr::if_else(
+        !is.na(.data$Master_Cost) & !is.na(.data$Ext_Cost) & .data$Ext_Cost != 0,
+        round(.data$Master_Cost / .data$Ext_Cost, 3L),
+        NA_real_
+      )
+    ) %>%
+    dplyr::select(
+      "Paper_id",
+      "Context",
+      "Master_Cost",
+      "Ext_Cost",
+      "Ratio",
+      "Ext_Cost_Extracted" = "Vis_Cost_Extracted",
+      "QA_Flags",
+      "Matched_Cost_Ext_Text"
+    )
+  
+  list(
+    non_aud_currency_tb = non_aud_tb,
+    cost_disagree_tb    = cost_disagree_tb
+  )
+}
 make_expected_class <- function(
     cost_value,
     outcome_value
@@ -5155,131 +5934,936 @@ make_expected_class <- function(
   )
   
 }
+
 make_extraction_results_ls <- function(
     master_tb,
     extended_tb,
+    summary_tb = NULL,
     cost_priority_chr = c("total_first", "healthcare_first", "any"),
     backfill_point_estimates_lgl = TRUE,
     tie_policy_chr = c("flag_and_leave_na", "flag_and_take_first"),
     overrides_tb = NULL,
-    ontology_ls = NULL
+    ontology_ls = make_he_extraction_ontology_ls()
 ) {
-  cost_priority_chr <- match.arg(cost_priority_chr)
-  tie_policy_chr    <- match.arg(tie_policy_chr)
-  
   if (is.null(ontology_ls)) {
-    ontology_ls <- make_he_extraction_ontology_ls(cost_priority_chr = cost_priority_chr)
+    ontology_ls <- make_he_extraction_ontology_ls()
+  }
+  cost_priority_chr <- match.arg(
+    cost_priority_chr,
+    choices = c("total_first", "healthcare_first", "any")
+  )
+  tie_policy_chr <- match.arg(
+    tie_policy_chr,
+    choices = c("flag_and_leave_na", "flag_and_take_first")
+  )
+  ontology_ls$cost_priority_chr <- cost_priority_chr
+  
+  call_with_opt_ontology <- function(fn, ..., ontology_ls) {
+    fn_args <- names(formals(fn))
+    if ("ontology_ls" %in% fn_args || "..." %in% fn_args) {
+      fn(..., ontology_ls = ontology_ls)
+    } else {
+      fn(...)
+    }
   }
   
-  ext_cost_out_tb <- get_cost_outcome_results_from_extended_tb(
+  ensure_col <- function(df, col_nm, default_val) {
+    if (!col_nm %in% names(df)) df[[col_nm]] <- rep(default_val, nrow(df))
+    df
+  }
+  
+  # 1. Ensure master_tb has parsed uncertainty columns (call upstream parser if needed)
+  req_parsed_cols <- c("Cost_CI_Lower_Status", "Outcome_CI_Lower_Status", "CE_CI_Lower_Status")
+  if (!all(req_parsed_cols %in% names(master_tb)) &&
+      exists("transform_master_uncertainty_bounds", mode = "function")) {
+    master_tb <- call_with_opt_ontology(
+      transform_master_uncertainty_bounds,
+      master_tb,
+      ontology_ls = ontology_ls
+    )
+  }
+  
+  m_tb <- master_tb %>%
+    dplyr::mutate(
+      .row_id  = dplyr::row_number(),
+      Paper_id = as.character(.data$Paper_id)
+    ) %>%
+    ensure_col("Perspective", NA_character_) %>%
+    ensure_col("Time_Horizon", NA_character_) %>%
+    ensure_col("Outcome_Measure", NA_character_) %>%
+    ensure_col("Incremental_Cost", NA_real_) %>%
+    ensure_col("Cost_CI_Lower", NA_real_) %>%
+    ensure_col("Cost_CI_Upper", NA_real_) %>%
+    ensure_col("Cost_CI_Lower_Status", NA_character_) %>%
+    ensure_col("Cost_CI_Upper_Status", NA_character_) %>%
+    ensure_col("Incremental_Outcome", NA_real_) %>%
+    ensure_col("Outcome_CI_Lower", NA_real_) %>%
+    ensure_col("Outcome_CI_Upper", NA_real_) %>%
+    ensure_col("Outcome_CI_Lower_Status", NA_character_) %>%
+    ensure_col("Outcome_CI_Upper_Status", NA_character_) %>%
+    ensure_col("Cost_Effectiveness_Value", NA_real_) %>%
+    ensure_col("Cost_Effectiveness_Status", NA_character_) %>%
+    ensure_col("CE_CI_Lower", NA_real_) %>%
+    ensure_col("CE_CI_Upper", NA_real_) %>%
+    ensure_col("CE_CI_Lower_Status", NA_character_) %>%
+    ensure_col("CE_CI_Upper_Status", NA_character_)
+  
+  # Snapshot Master originals before any Extended backfill or manual overrides
+  m_tb <- m_tb %>%
+    dplyr::mutate(
+      Master_Orig_Cost        = suppressWarnings(as.numeric(.data$Incremental_Cost)),
+      Master_Orig_Outcome     = suppressWarnings(as.numeric(.data$Incremental_Outcome)),
+      Master_Orig_CE          = suppressWarnings(as.numeric(.data$Cost_Effectiveness_Value)),
+      Master_Orig_CE_Status   = as.character(.data$Cost_Effectiveness_Status),
+      Cost_Point_Source       = dplyr::if_else(!is.na(.data$Master_Orig_Cost), "Master_Original", NA_character_),
+      Cost_CI_Source          = dplyr::if_else(!is.na(.data$Cost_CI_Lower_Status), "Master_Original", NA_character_),
+      Outcome_Point_Source    = dplyr::if_else(!is.na(.data$Master_Orig_Outcome), "Master_Original", NA_character_),
+      Outcome_CI_Source       = dplyr::if_else(!is.na(.data$Outcome_CI_Lower_Status), "Master_Original", NA_character_),
+      CE_Point_Source         = dplyr::if_else(
+        !is.na(.data$Master_Orig_CE) | dplyr::coalesce(.data$Master_Orig_CE_Status, "") %in% c("Dominant", "Dominated"),
+        "Master_Original",
+        NA_character_
+      ),
+      CE_CI_Source            = dplyr::if_else(!is.na(.data$CE_CI_Lower_Status), "Master_Original", NA_character_)
+    )
+  
+  # 2. Parse Extended (Cost/Outcome) and Extended + Summary (CE)
+  ext_cost_out_tb <- call_with_opt_ontology(
+    get_cost_outcome_results_from_extended_tb,
     extended_tb = extended_tb,
     ontology_ls = ontology_ls
   )
+  ext_ce_tb <- call_with_opt_ontology(
+    get_ce_bounds_from_extended_tb,
+    extended_tb = extended_tb,
+    summary_tb  = summary_tb,
+    ontology_ls = ontology_ls
+  )
   
-  master_ci_tb <- master_tb %>%
-    transform_master_uncertainty_bounds() %>%
-    transform_cost_outcome_uncertainty_bounds() %>%
-    transform_master_with_ext_cost_outcome_ci(
-      ext_cost_outcome_tb          = ext_cost_out_tb,
-      backfill_point_estimates_lgl = backfill_point_estimates_lgl,
-      cost_priority_chr            = cost_priority_chr,
-      tie_policy_chr               = tie_policy_chr
+  # Helpers for context matching
+  norm_str <- function(x) {
+    stringr::str_squish(stringr::str_to_lower(dplyr::coalesce(as.character(x), "")))
+  }
+  
+  token_jaccard_dbl <- function(a, b) {
+    a_chr <- norm_str(a)
+    b_chr <- norm_str(b)
+    if (!nzchar(a_chr) || !nzchar(b_chr)) return(0)
+    if (stringr::str_detect(a_chr, stringr::fixed(b_chr)) ||
+        stringr::str_detect(b_chr, stringr::fixed(a_chr))) {
+      return(1)
+    }
+    ta <- unique(unlist(stringr::str_extract_all(a_chr, "[a-z0-9]{2,}")))
+    tb <- unique(unlist(stringr::str_extract_all(b_chr, "[a-z0-9]{2,}")))
+    stop_w <- c("vs", "versus", "and", "the", "with", "for", "care", "usual", "standard", "treatment", "group", "control", "no", "intervention")
+    ta <- setdiff(ta, stop_w)
+    tb <- setdiff(tb, stop_w)
+    if (length(ta) == 0L || length(tb) == 0L) return(0)
+    length(intersect(ta, tb)) / length(union(ta, tb))
+  }
+  
+  format_cand_label_chr <- function(int_val, txt_val) {
+    if (!is.na(int_val) && nzchar(int_val)) {
+      paste0("[", int_val, "] ", txt_val)
+    } else {
+      as.character(txt_val)
+    }
+  }
+  
+  # Match best candidate(s) for a single master row and metric type
+  match_one_metric_ls <- function(row_df, cand_tb, metric_type, int_col, comp_col) {
+    empty_res <- list(
+      pt = NA_real_, pt_st = NA_character_,
+      lo = NA_real_, hi = NA_real_, lo_st = NA_character_, hi_st = NA_character_,
+      txt = NA_character_, conf = "Unmatched", is_tie = FALSE
     )
-  
-  if (!is.null(overrides_tb) && nrow(overrides_tb) > 0L) {
-    master_ci_tb <- transform_with_he_qa_overrides(
-      master_ci_tb = master_ci_tb,
-      overrides_tb = overrides_tb
+    
+    pid <- row_df$Paper_id[1L]
+    sub_tb <- cand_tb[cand_tb$Paper_id == pid & cand_tb$Metric_Type == metric_type, , drop = FALSE]
+    if (nrow(sub_tb) == 0L) return(empty_res)
+    
+    # Prefer Base_Case over Sensitivity when both exist
+    if (any(dplyr::coalesce(sub_tb$Ext_Analysis_Type, "Base_Case") == "Base_Case")) {
+      sub_tb <- sub_tb[dplyr::coalesce(sub_tb$Ext_Analysis_Type, "Base_Case") == "Base_Case", , drop = FALSE]
+    }
+    
+    m_persp <- as.character(row_df$Perspective[1L])
+    m_horiz <- as.character(row_df$Time_Horizon[1L])
+    m_meas  <- as.character(row_df$Outcome_Measure[1L])
+    m_int   <- if (!is.na(int_col)) as.character(row_df[[int_col]][1L]) else NA_character_
+    m_comp  <- if (!is.na(comp_col)) as.character(row_df[[comp_col]][1L]) else NA_character_
+    
+    # Hard context filters (drop explicit conflicts; keep NAs as wildcards)
+    if (!is.na(m_persp) && nzchar(m_persp) && m_persp != "Unspecified_Multi_Perspective") {
+      keep_p <- is.na(sub_tb$Ext_Perspective) | !nzchar(sub_tb$Ext_Perspective) |
+        norm_str(sub_tb$Ext_Perspective) == norm_str(m_persp)
+      sub_tb <- sub_tb[keep_p, , drop = FALSE]
+      if (nrow(sub_tb) == 0L) return(empty_res)
+    }
+    
+    if (!is.na(m_horiz) && nzchar(m_horiz)) {
+      keep_h <- is.na(sub_tb$Ext_Time_Horizon) | !nzchar(sub_tb$Ext_Time_Horizon) |
+        norm_str(sub_tb$Ext_Time_Horizon) == norm_str(m_horiz)
+      sub_tb <- sub_tb[keep_h, , drop = FALSE]
+      if (nrow(sub_tb) == 0L) return(empty_res)
+    }
+    
+    if (metric_type %in% c("Incremental_Outcome", "Cost_Effectiveness") &&
+        !is.na(m_meas) && nzchar(m_meas)) {
+      keep_m <- is.na(sub_tb$Ext_Outcome_Measure) | !nzchar(sub_tb$Ext_Outcome_Measure) |
+        norm_str(sub_tb$Ext_Outcome_Measure) == norm_str(m_meas)
+      sub_tb <- sub_tb[keep_m, , drop = FALSE]
+      if (nrow(sub_tb) == 0L) return(empty_res)
+    }
+    
+    # Cost subtype priority filter
+    if (metric_type == "Incremental_Cost" && cost_priority_chr != "any") {
+      st_vec <- dplyr::coalesce(sub_tb$Cost_Subtype, "unspecified")
+      if (cost_priority_chr == "total_first") {
+        if (any(st_vec == "total")) {
+          sub_tb <- sub_tb[st_vec == "total", , drop = FALSE]
+        } else if (any(st_vec == "unspecified")) {
+          sub_tb <- sub_tb[st_vec == "unspecified", , drop = FALSE]
+        }
+      } else if (cost_priority_chr == "healthcare_first") {
+        if (any(st_vec == "healthcare_utilisation")) {
+          sub_tb <- sub_tb[st_vec == "healthcare_utilisation", , drop = FALSE]
+        } else if (any(st_vec == "total")) {
+          sub_tb <- sub_tb[st_vec == "total", , drop = FALSE]
+        }
+      }
+    }
+    
+    # Score remaining candidates
+    n_c <- nrow(sub_tb)
+    scores <- numeric(n_c)
+    for (j in seq_len(n_c)) {
+      sc <- 0
+      if (!is.na(m_persp) && !is.na(sub_tb$Ext_Perspective[j]) &&
+          norm_str(m_persp) == norm_str(sub_tb$Ext_Perspective[j])) sc <- sc + 3
+      if (!is.na(m_horiz) && !is.na(sub_tb$Ext_Time_Horizon[j]) &&
+          norm_str(m_horiz) == norm_str(sub_tb$Ext_Time_Horizon[j])) sc <- sc + 3
+      if (!is.na(m_meas) && !is.na(sub_tb$Ext_Outcome_Measure[j]) &&
+          norm_str(m_meas) == norm_str(sub_tb$Ext_Outcome_Measure[j])) sc <- sc + 4
+      
+      # Intervention / comparator similarity (for multi-arm papers)
+      if (!is.na(m_int) && !is.na(sub_tb$Ext_Intervention[j])) {
+        # Bundled '|' interventions should not arbitrarily pick one arm over another
+        if (!stringr::str_detect(m_int, "\\|")) {
+          sc <- sc + 4 * token_jaccard_dbl(m_int, sub_tb$Ext_Intervention[j])
+        }
+      }
+      if (!is.na(m_comp) && !is.na(sub_tb$Ext_Comparator[j])) {
+        sc <- sc + 2 * token_jaccard_dbl(m_comp, sub_tb$Ext_Comparator[j])
+      }
+      
+      # Prefer candidates carrying CI bounds
+      if (!is.na(sub_tb$Ext_CI_Lower_Status[j])) sc <- sc + 1
+      
+      # For CE, tie-break slightly toward matching point estimate if Master already has one
+      if (metric_type == "Cost_Effectiveness") {
+        m_ce <- row_df$Master_Orig_CE[1L]
+        e_ce <- sub_tb$Ext_Point_Estimate[j]
+        if (!is.na(m_ce) && !is.na(e_ce) &&
+            abs(m_ce - e_ce) <= max(1, 0.05 * abs(m_ce))) {
+          sc <- sc + 2
+        }
+      }
+      scores[j] <- sc
+    }
+    
+    best_idx <- which(abs(scores - max(scores)) < 1e-9)
+    top_tb   <- sub_tb[best_idx, , drop = FALSE]
+    
+    # Deduplicate numerically/qualitatively identical candidates (e.g. Extended & Summary agree)
+    dedup_key <- paste(
+      round(dplyr::coalesce(top_tb$Ext_Point_Estimate, -999999999), 4),
+      dplyr::coalesce(if ("Ext_Point_Status" %in% names(top_tb)) top_tb$Ext_Point_Status else NA_character_, ""),
+      round(dplyr::coalesce(top_tb$Ext_CI_Lower, -999999999), 4),
+      round(dplyr::coalesce(top_tb$Ext_CI_Upper, -999999999), 4),
+      dplyr::coalesce(top_tb$Ext_CI_Lower_Status, ""),
+      dplyr::coalesce(top_tb$Ext_CI_Upper_Status, ""),
+      sep = "|"
+    )
+    top_tb <- top_tb[!duplicated(dedup_key), , drop = FALSE]
+    
+    if (nrow(top_tb) > 1L) {
+      tie_txt <- paste0(
+        "AMBIGUOUS_TIE: ",
+        paste(
+          mapply(format_cand_label_chr, top_tb$Ext_Intervention, top_tb$Ext_Metric_Text),
+          collapse = " || "
+        )
+      )
+      if (tie_policy_chr == "flag_and_leave_na") {
+        return(list(
+          pt = NA_real_, pt_st = NA_character_,
+          lo = NA_real_, hi = NA_real_, lo_st = NA_character_, hi_st = NA_character_,
+          txt = tie_txt, conf = "Ambiguous", is_tie = TRUE
+        ))
+      } else {
+        pick <- top_tb[1L, , drop = FALSE]
+        return(list(
+          pt = pick$Ext_Point_Estimate[1L],
+          pt_st = if ("Ext_Point_Status" %in% names(pick)) pick$Ext_Point_Status[1L] else NA_character_,
+          lo = pick$Ext_CI_Lower[1L], hi = pick$Ext_CI_Upper[1L],
+          lo_st = pick$Ext_CI_Lower_Status[1L], hi_st = pick$Ext_CI_Upper_Status[1L],
+          txt = tie_txt, conf = "Ambiguous", is_tie = TRUE
+        ))
+      }
+    }
+    
+    pick <- top_tb[1L, , drop = FALSE]
+    conf_lbl <- if (max(scores) >= 4) "High" else "Moderate"
+    list(
+      pt = pick$Ext_Point_Estimate[1L],
+      pt_st = if ("Ext_Point_Status" %in% names(pick)) pick$Ext_Point_Status[1L] else NA_character_,
+      lo = pick$Ext_CI_Lower[1L], hi = pick$Ext_CI_Upper[1L],
+      lo_st = pick$Ext_CI_Lower_Status[1L], hi_st = pick$Ext_CI_Upper_Status[1L],
+      txt = format_cand_label_chr(pick$Ext_Intervention[1L], pick$Ext_Metric_Text[1L]),
+      conf = conf_lbl,
+      is_tie = FALSE
     )
   }
   
-  qa_audit_tb      <- make_he_qa_audit_tb(master_ci_tb, ontology_ls = ontology_ls)
-  visual_review_tb <- make_extracted_vs_source_tb(master_ci_tb)
+  int_col  <- intersect(c("Final_Intervention", "Intervention"), names(m_tb))[1L]
+  comp_col <- intersect(c("Final_Comparator", "Comparator"), names(m_tb))[1L]
+  res_col  <- intersect(c("Final_Result_Text", "Result_Text", "CE_Result_Text"), names(m_tb))[1L]
+  ctry_col <- intersect(c("Country", "Study_Country", "Setting_Country"), names(m_tb))[1L]
   
-  qa_summary_tb <- qa_audit_tb %>%
-    dplyr::filter(!is.na(.data$QA_Flags)) %>%
-    tidyr::separate_rows("QA_Flags", sep = ";\\s*") %>%
-    dplyr::count(.data$QA_Flags, sort = TRUE)
+  n_rows <- nrow(m_tb)
+  
+  # Pre-allocate matched vectors
+  ext_cost_pt <- ext_cost_lo <- ext_cost_hi <- rep(NA_real_, n_rows)
+  ext_cost_lo_st <- ext_cost_hi_st <- ext_cost_txt <- ext_cost_conf <- rep(NA_character_, n_rows)
+  cost_tie <- rep(FALSE, n_rows)
+  
+  ext_out_pt <- ext_out_lo <- ext_out_hi <- rep(NA_real_, n_rows)
+  ext_out_lo_st <- ext_out_hi_st <- ext_out_txt <- ext_out_conf <- rep(NA_character_, n_rows)
+  out_tie <- rep(FALSE, n_rows)
+  
+  ext_ce_pt <- ext_ce_lo <- ext_ce_hi <- rep(NA_real_, n_rows)
+  ext_ce_pt_st <- ext_ce_lo_st <- ext_ce_hi_st <- ext_ce_txt <- ext_ce_conf <- rep(NA_character_, n_rows)
+  ce_tie <- rep(FALSE, n_rows)
+  
+  for (i in seq_len(n_rows)) {
+    r_df <- m_tb[i, , drop = FALSE]
+    
+    mc <- match_one_metric_ls(r_df, ext_cost_out_tb, "Incremental_Cost", int_col, comp_col)
+    ext_cost_pt[i]    <- mc$pt
+    ext_cost_lo[i]    <- mc$lo
+    ext_cost_hi[i]    <- mc$hi
+    ext_cost_lo_st[i] <- mc$lo_st
+    ext_cost_hi_st[i] <- mc$hi_st
+    ext_cost_txt[i]   <- mc$txt
+    ext_cost_conf[i]  <- mc$conf
+    cost_tie[i]       <- mc$is_tie
+    
+    mo <- match_one_metric_ls(r_df, ext_cost_out_tb, "Incremental_Outcome", int_col, comp_col)
+    ext_out_pt[i]    <- mo$pt
+    ext_out_lo[i]    <- mo$lo
+    ext_out_hi[i]    <- mo$hi
+    ext_out_lo_st[i] <- mo$lo_st
+    ext_out_hi_st[i] <- mo$hi_st
+    ext_out_txt[i]   <- mo$txt
+    ext_out_conf[i]  <- mo$conf
+    out_tie[i]       <- mo$is_tie
+    
+    mce <- match_one_metric_ls(r_df, ext_ce_tb, "Cost_Effectiveness", int_col, comp_col)
+    ext_ce_pt[i]    <- mce$pt
+    ext_ce_pt_st[i] <- mce$pt_st
+    ext_ce_lo[i]    <- mce$lo
+    ext_ce_hi[i]    <- mce$hi
+    ext_ce_lo_st[i] <- mce$lo_st
+    ext_ce_hi_st[i] <- mce$hi_st
+    ext_ce_txt[i]   <- mce$txt
+    ext_ce_conf[i]  <- mce$conf
+    ce_tie[i]       <- mce$is_tie
+  }
+  
+  # 3. AUD-Default Currency Guard (treats $, A$, AU$, AUD as AUD; flags GBP, USD, EUR, etc.)
+  master_res_chr <- if (!is.na(res_col)) as.character(m_tb[[res_col]]) else rep(NA_character_, n_rows)
+  master_curr_chr   <- get_currency_code(master_res_chr)
+  ext_cost_curr_chr <- get_currency_code(ext_cost_txt)
+  ext_ce_curr_chr   <- get_currency_code(ext_ce_txt)
+  
+  non_aud_master_lgl <- validate_non_aud_currency(master_curr_chr)
+  non_aud_cost_lgl   <- validate_non_aud_currency(ext_cost_curr_chr)
+  non_aud_ce_lgl     <- validate_non_aud_currency(ext_ce_curr_chr)
+  
+  unverified_bare_dollar_lgl <- if (!is.na(ctry_col)) {
+    ctry_low <- norm_str(m_tb[[ctry_col]])
+    nzchar(ctry_low) & !stringr::str_detect(ctry_low, "\\baustralia\\b|\\bau\\b") &
+      dplyr::coalesce(master_curr_chr, "") == "AUD_BARE_DOLLAR"
+  } else {
+    rep(FALSE, n_rows)
+  }
+  
+  # 4. Apply Guarded Extended Backfill (Point-in-CI + Non-AUD Currency Blocks)
+  cost_pt_outside_backfill <- rep(FALSE, n_rows)
+  out_pt_outside_backfill  <- rep(FALSE, n_rows)
+  ce_pt_outside_backfill   <- rep(FALSE, n_rows)
+  
+  for (i in seq_len(n_rows)) {
+    # --- COST ---
+    if (backfill_point_estimates_lgl && is.na(m_tb$Incremental_Cost[i]) &&
+        !is.na(ext_cost_pt[i]) && !non_aud_cost_lgl[i]) {
+      m_tb$Incremental_Cost[i]  <- ext_cost_pt[i]
+      m_tb$Cost_Point_Source[i] <- "Extended_Backfill"
+    }
+    
+    if (is.na(m_tb$Cost_CI_Lower_Status[i]) && !is.na(ext_cost_lo_st[i]) && !non_aud_cost_lgl[i]) {
+      cur_pt <- m_tb$Incremental_Cost[i]
+      pt_ok  <- TRUE
+      if (!is.na(cur_pt) && identical(ext_cost_lo_st[i], "Numeric") && identical(ext_cost_hi_st[i], "Numeric")) {
+        tol <- max(1e-6, 1e-4 * abs(cur_pt))
+        pt_ok <- (cur_pt >= ext_cost_lo[i] - tol) && (cur_pt <= ext_cost_hi[i] + tol)
+      }
+      if (pt_ok) {
+        m_tb$Cost_CI_Lower[i]        <- ext_cost_lo[i]
+        m_tb$Cost_CI_Upper[i]        <- ext_cost_hi[i]
+        m_tb$Cost_CI_Lower_Status[i] <- ext_cost_lo_st[i]
+        m_tb$Cost_CI_Upper_Status[i] <- ext_cost_hi_st[i]
+        m_tb$Cost_CI_Source[i]       <- "Extended_Backfill"
+      } else {
+        cost_pt_outside_backfill[i] <- TRUE
+      }
+    }
+    
+    # --- OUTCOME (currency-invariant) ---
+    if (backfill_point_estimates_lgl && is.na(m_tb$Incremental_Outcome[i]) && !is.na(ext_out_pt[i])) {
+      m_tb$Incremental_Outcome[i]  <- ext_out_pt[i]
+      m_tb$Outcome_Point_Source[i] <- "Extended_Backfill"
+    }
+    
+    if (is.na(m_tb$Outcome_CI_Lower_Status[i]) && !is.na(ext_out_lo_st[i])) {
+      cur_pt <- m_tb$Incremental_Outcome[i]
+      pt_ok  <- TRUE
+      if (!is.na(cur_pt) && identical(ext_out_lo_st[i], "Numeric") && identical(ext_out_hi_st[i], "Numeric")) {
+        tol <- max(1e-6, 1e-4 * abs(cur_pt))
+        pt_ok <- (cur_pt >= ext_out_lo[i] - tol) && (cur_pt <= ext_out_hi[i] + tol)
+      }
+      if (pt_ok) {
+        m_tb$Outcome_CI_Lower[i]        <- ext_out_lo[i]
+        m_tb$Outcome_CI_Upper[i]        <- ext_out_hi[i]
+        m_tb$Outcome_CI_Lower_Status[i] <- ext_out_lo_st[i]
+        m_tb$Outcome_CI_Upper_Status[i] <- ext_out_hi_st[i]
+        m_tb$Outcome_CI_Source[i]       <- "Extended_Backfill"
+      } else {
+        out_pt_outside_backfill[i] <- TRUE
+      }
+    }
+    
+    # --- CE (allow status-only Dominant/Dominated backfills even if non-AUD; block numeric non-AUD) ---
+    ce_has_num_ci <- identical(ext_ce_lo_st[i], "Numeric") || identical(ext_ce_hi_st[i], "Numeric")
+    ce_fx_blocked <- non_aud_ce_lgl[i] && ce_has_num_ci
+    
+    if (backfill_point_estimates_lgl && is.na(m_tb$CE_Point_Source[i]) &&
+        (!is.na(ext_ce_pt[i]) || dplyr::coalesce(ext_ce_pt_st[i], "") %in% c("Dominant", "Dominated"))) {
+      if (!(non_aud_ce_lgl[i] && !is.na(ext_ce_pt[i]))) {
+        m_tb$Cost_Effectiveness_Value[i]  <- ext_ce_pt[i]
+        m_tb$Cost_Effectiveness_Status[i] <- ext_ce_pt_st[i]
+        m_tb$CE_Point_Source[i]           <- "Extended_Backfill"
+      }
+    }
+    
+    if (is.na(m_tb$CE_CI_Lower_Status[i]) && !is.na(ext_ce_lo_st[i]) && !ce_fx_blocked) {
+      cur_pt <- m_tb$Cost_Effectiveness_Value[i]
+      pt_ok  <- TRUE
+      if (!is.na(cur_pt) && identical(ext_ce_lo_st[i], "Numeric") && identical(ext_ce_hi_st[i], "Numeric")) {
+        tol <- max(1e-6, 1e-4 * abs(cur_pt))
+        pt_ok <- (cur_pt >= ext_ce_lo[i] - tol) && (cur_pt <= ext_ce_hi[i] + tol)
+      }
+      if (pt_ok) {
+        m_tb$CE_CI_Lower[i]        <- ext_ce_lo[i]
+        m_tb$CE_CI_Upper[i]        <- ext_ce_hi[i]
+        m_tb$CE_CI_Lower_Status[i] <- ext_ce_lo_st[i]
+        m_tb$CE_CI_Upper_Status[i] <- ext_ce_hi_st[i]
+        m_tb$CE_CI_Source[i]       <- "Extended_Backfill"
+      } else {
+        ce_pt_outside_backfill[i] <- TRUE
+      }
+    }
+  }
+  
+  # 5. Apply Manual Overrides (if overrides_tb supplied)
+  override_applied_lgl <- rep(FALSE, n_rows)
+  if (!is.null(overrides_tb) && nrow(overrides_tb) > 0L && "Paper_id" %in% names(overrides_tb)) {
+    num_ov_cols <- c(
+      "Incremental_Cost", "Cost_CI_Lower", "Cost_CI_Upper",
+      "Incremental_Outcome", "Outcome_CI_Lower", "Outcome_CI_Upper",
+      "Cost_Effectiveness_Value", "CE_CI_Lower", "CE_CI_Upper"
+    )
+    chr_ov_cols <- c(
+      "Cost_CI_Lower_Status", "Cost_CI_Upper_Status",
+      "Outcome_CI_Lower_Status", "Outcome_CI_Upper_Status",
+      "Cost_Effectiveness_Status", "CE_CI_Lower_Status", "CE_CI_Upper_Status"
+    )
+    key_candidates <- intersect(
+      c("Paper_id", "Perspective", "Time_Horizon", "Outcome_Measure"),
+      names(overrides_tb)
+    )
+    
+    for (k in seq_len(nrow(overrides_tb))) {
+      ov <- overrides_tb[k, , drop = FALSE]
+      hit <- rep(TRUE, n_rows)
+      for (kc in key_candidates) {
+        ov_v <- as.character(ov[[kc]][1L])
+        if (!is.na(ov_v) && nzchar(stringr::str_squish(ov_v))) {
+          hit <- hit & (norm_str(m_tb[[kc]]) == norm_str(ov_v))
+        }
+      }
+      hit_idx <- which(hit)
+      if (length(hit_idx) == 0L) next
+      
+      override_applied_lgl[hit_idx] <- TRUE
+      for (nc in intersect(num_ov_cols, names(ov))) {
+        val <- suppressWarnings(as.numeric(ov[[nc]][1L]))
+        if (!is.na(val)) {
+          m_tb[[nc]][hit_idx] <- val
+          if (nc == "Incremental_Cost")         m_tb$Cost_Point_Source[hit_idx]    <- "Manual_Override"
+          if (nc %in% c("Cost_CI_Lower", "Cost_CI_Upper")) m_tb$Cost_CI_Source[hit_idx] <- "Manual_Override"
+          if (nc == "Incremental_Outcome")      m_tb$Outcome_Point_Source[hit_idx] <- "Manual_Override"
+          if (nc %in% c("Outcome_CI_Lower", "Outcome_CI_Upper")) m_tb$Outcome_CI_Source[hit_idx] <- "Manual_Override"
+          if (nc == "Cost_Effectiveness_Value") m_tb$CE_Point_Source[hit_idx]      <- "Manual_Override"
+          if (nc %in% c("CE_CI_Lower", "CE_CI_Upper")) m_tb$CE_CI_Source[hit_idx]  <- "Manual_Override"
+        }
+      }
+      for (cc in intersect(chr_ov_cols, names(ov))) {
+        val <- stringr::str_squish(as.character(ov[[cc]][1L]))
+        if (!is.na(val) && nzchar(val)) {
+          m_tb[[cc]][hit_idx] <- val
+          if (cc %in% c("Cost_CI_Lower_Status", "Cost_CI_Upper_Status")) m_tb$Cost_CI_Source[hit_idx] <- "Manual_Override"
+          if (cc %in% c("Outcome_CI_Lower_Status", "Outcome_CI_Upper_Status")) m_tb$Outcome_CI_Source[hit_idx] <- "Manual_Override"
+          if (cc == "Cost_Effectiveness_Status") m_tb$CE_Point_Source[hit_idx] <- "Manual_Override"
+          if (cc %in% c("CE_CI_Lower_Status", "CE_CI_Upper_Status")) m_tb$CE_CI_Source[hit_idx] <- "Manual_Override"
+        }
+      }
+    }
+  }
+  
+  # 6. Attach Matched Columns & Build QA Flags
+  m_tb <- m_tb %>%
+    dplyr::mutate(
+      Ext_Matched_Cost         = ext_cost_pt,
+      Matched_Cost_Ext_Text    = ext_cost_txt,
+      Cost_Match_Confidence    = ext_cost_conf,
+      Ext_Matched_Outcome      = ext_out_pt,
+      Matched_Outcome_Ext_Text = ext_out_txt,
+      Outcome_Match_Confidence = ext_out_conf,
+      Ext_Matched_CE           = ext_ce_pt,
+      Matched_CE_Ext_Text      = ext_ce_txt,
+      CE_Match_Confidence      = ext_ce_conf,
+      Master_Currency          = master_curr_chr,
+      Ext_Cost_Currency        = ext_cost_curr_chr,
+      Ext_CE_Currency          = ext_ce_curr_chr
+    )
+  
+  is_disagree_lgl <- function(a, b, rel_tol = 0.10, abs_tol = 1e-4) {
+    !is.na(a) & !is.na(b) &
+      abs(a - b) > abs_tol &
+      (abs(a - b) / pmax(abs(a), abs(b), 1e-9)) > rel_tol
+  }
+  
+  is_outside_ci_lgl <- function(pt, lo, hi, lo_st, hi_st) {
+    !is.na(pt) &
+      dplyr::coalesce(lo_st, "") == "Numeric" &
+      dplyr::coalesce(hi_st, "") == "Numeric" &
+      !is.na(lo) & !is.na(hi) &
+      (pt < lo - pmax(1e-6, 1e-4 * abs(pt)) | pt > hi + pmax(1e-6, 1e-4 * abs(pt)))
+  }
+  
+  qa_flags_chr <- vapply(seq_len(n_rows), function(i) {
+    fl <- character()
+    
+    if (cost_tie[i] && !override_applied_lgl[i]) fl <- c(fl, "COST_AMBIGUOUS_TIE")
+    if (out_tie[i]  && !override_applied_lgl[i]) fl <- c(fl, "OUTCOME_AMBIGUOUS_TIE")
+    if (ce_tie[i]   && !override_applied_lgl[i]) fl <- c(fl, "CE_AMBIGUOUS_TIE")
+    
+    if (is_outside_ci_lgl(
+      m_tb$Incremental_Cost[i], m_tb$Cost_CI_Lower[i], m_tb$Cost_CI_Upper[i],
+      m_tb$Cost_CI_Lower_Status[i], m_tb$Cost_CI_Upper_Status[i]
+    )) {
+      fl <- c(fl, "COST_POINT_OUTSIDE_CI")
+    } else if (cost_pt_outside_backfill[i] && !override_applied_lgl[i]) {
+      fl <- c(fl, "COST_BACKFILL_POINT_OUTSIDE_CI")
+    }
+    
+    if (is_outside_ci_lgl(
+      m_tb$Incremental_Outcome[i], m_tb$Outcome_CI_Lower[i], m_tb$Outcome_CI_Upper[i],
+      m_tb$Outcome_CI_Lower_Status[i], m_tb$Outcome_CI_Upper_Status[i]
+    )) {
+      fl <- c(fl, "OUTCOME_POINT_OUTSIDE_CI")
+    } else if (out_pt_outside_backfill[i] && !override_applied_lgl[i]) {
+      fl <- c(fl, "OUTCOME_BACKFILL_POINT_OUTSIDE_CI")
+    }
+    
+    if (is_outside_ci_lgl(
+      m_tb$Cost_Effectiveness_Value[i], m_tb$CE_CI_Lower[i], m_tb$CE_CI_Upper[i],
+      m_tb$CE_CI_Lower_Status[i], m_tb$CE_CI_Upper_Status[i]
+    )) {
+      fl <- c(fl, "CE_POINT_OUTSIDE_CI")
+    } else if (ce_pt_outside_backfill[i] && !override_applied_lgl[i]) {
+      fl <- c(fl, "CE_BACKFILL_POINT_OUTSIDE_CI")
+    }
+    
+    if (!non_aud_cost_lgl[i] && !override_applied_lgl[i] &&
+        is_disagree_lgl(m_tb$Master_Orig_Cost[i], m_tb$Ext_Matched_Cost[i])) {
+      fl <- c(fl, "COST_MASTER_EXT_DISAGREE")
+    }
+    if (!override_applied_lgl[i] &&
+        is_disagree_lgl(m_tb$Master_Orig_Outcome[i], m_tb$Ext_Matched_Outcome[i])) {
+      fl <- c(fl, "OUTCOME_MASTER_EXT_DISAGREE")
+    }
+    if (!non_aud_ce_lgl[i] && !override_applied_lgl[i] &&
+        is_disagree_lgl(m_tb$Master_Orig_CE[i], m_tb$Ext_Matched_CE[i])) {
+      fl <- c(fl, "CE_MASTER_EXT_DISAGREE")
+    }
+    
+    # AUD-default currency flags (bypassed only once manually overridden)
+    if ((non_aud_master_lgl[i] || non_aud_cost_lgl[i] || non_aud_ce_lgl[i]) &&
+        !override_applied_lgl[i]) {
+      fl <- c(fl, "NON_AUD_CURRENCY")
+    }
+    if (unverified_bare_dollar_lgl[i] && !override_applied_lgl[i]) {
+      fl <- c(fl, "UNVERIFIED_BARE_DOLLAR_NON_AU")
+    }
+    
+    if (length(fl) == 0L) NA_character_ else paste(unique(fl), collapse = "; ")
+  }, character(1L))
+  
+  m_tb$QA_Flags <- qa_flags_chr
+  
+  # 7. QA Audit & QA Summary Tables
+  qa_audit_tb <- m_tb %>%
+    dplyr::select(
+      dplyr::any_of(c(
+        "Paper_id", "Perspective", "Time_Horizon", "Outcome_Measure",
+        "Master_Orig_Cost", "Ext_Matched_Cost", "Incremental_Cost",
+        "Cost_CI_Lower", "Cost_CI_Upper", "Cost_CI_Source",
+        "Master_Orig_Outcome", "Ext_Matched_Outcome", "Incremental_Outcome",
+        "Outcome_CI_Lower", "Outcome_CI_Upper", "Outcome_CI_Source",
+        "Master_Orig_CE", "Ext_Matched_CE", "Cost_Effectiveness_Value",
+        "Cost_Effectiveness_Status", "CE_CI_Lower", "CE_CI_Upper", "CE_CI_Source",
+        "Master_Currency", "Ext_Cost_Currency", "Ext_CE_Currency",
+        "QA_Flags",
+        "Matched_Cost_Ext_Text", "Matched_Outcome_Ext_Text", "Matched_CE_Ext_Text"
+      ))
+    )
+  
+  non_empty_flags <- qa_flags_chr[!is.na(qa_flags_chr) & nzchar(qa_flags_chr)]
+  qa_summary_tb <- if (length(non_empty_flags) == 0L) {
+    tibble::tibble(QA_Flags = character(), n = integer())
+  } else {
+    tibble::tibble(
+      QA_Flags = unlist(stringr::str_split(non_empty_flags, ";\\s*"))
+    ) %>%
+      dplyr::count(.data$QA_Flags, sort = TRUE)
+  }
+  
+  # 8. Visual Review Table (exactly 3 rows per master row: 1_Cost, 2_Outcome, 3_CE)
+  raw_ext_map <- if (!is.null(extended_tb) && nrow(extended_tb) > 0L) {
+    e_id <- intersect(c("Paper_id", "paper_id"), names(extended_tb))[1L]
+    e_tx <- intersect(c("Results", "Result", "Text"), names(extended_tb))[1L]
+    if (!is.na(e_id) && !is.na(e_tx)) {
+      stats::setNames(
+        vapply(split(as.character(extended_tb[[e_tx]]), as.character(extended_tb[[e_id]])),
+               function(v) paste(unique(v[!is.na(v) & nzchar(v)]), collapse = " | "),
+               character(1L)),
+        names(split(as.character(extended_tb[[e_tx]]), as.character(extended_tb[[e_id]])))
+      )
+    } else character()
+  } else character()
+  
+  raw_sum_map <- if (!is.null(summary_tb) && nrow(summary_tb) > 0L) {
+    s_id <- intersect(c("Paper_id", "paper_id"), names(summary_tb))[1L]
+    s_cols <- if (exists("get_summary_ce_result_cols", mode = "function")) {
+      get_summary_ce_result_cols(summary_tb)
+    } else {
+      intersect(c("ICER", "Results", "Result", "Cost_Effectiveness", "Summary_Results"), names(summary_tb))
+    }
+    if (!is.na(s_id) && length(s_cols) > 0L) {
+      sum_txt_vec <- apply(summary_tb[, s_cols, drop = FALSE], 1L, function(v) {
+        v <- stringr::str_squish(as.character(v))
+        paste(unique(v[!is.na(v) & nzchar(v)]), collapse = " | ")
+      })
+      sp <- split(sum_txt_vec, as.character(summary_tb[[s_id]]))
+      stats::setNames(
+        vapply(sp, function(v) paste(unique(v[nzchar(v)]), collapse = " | "), character(1L)),
+        names(sp)
+      )
+    } else character()
+  } else character()
+  
+  fmt_bound_chr <- function(val, st, digits = 2L) {
+    if (!is.na(st) && st %in% c("Dominant", "Dominated", "Cost saving", "Cost increasing", "Superior", "Inferior")) {
+      return(st)
+    }
+    if (!is.na(val)) {
+      return(formatC(val, format = "f", digits = digits, big.mark = ","))
+    }
+    "NA"
+  }
+  
+  fmt_extracted_chr <- function(pt, pt_st, lo, hi, lo_st, hi_st, digits = 2L) {
+    p_s <- if (!is.na(pt_st) && pt_st %in% c("Dominant", "Dominated")) {
+      pt_st
+    } else if (!is.na(pt)) {
+      formatC(pt, format = "f", digits = digits, big.mark = ",")
+    } else {
+      "NA"
+    }
+    sprintf("%s [%s, %s]", p_s, fmt_bound_chr(lo, lo_st, digits), fmt_bound_chr(hi, hi_st, digits))
+  }
+  
+  vis_rows_ls <- vector("list", n_rows)
+  for (i in seq_len(n_rows)) {
+    pid <- m_tb$Paper_id[i]
+    ctx <- paste(
+      dplyr::coalesce(as.character(m_tb$Perspective[i]), "NA"),
+      dplyr::coalesce(as.character(m_tb$Time_Horizon[i]), "NA"),
+      dplyr::coalesce(as.character(m_tb$Outcome_Measure[i]), "NA"),
+      sep = " | "
+    )
+    comp_str <- paste(
+      dplyr::coalesce(if (!is.na(int_col)) as.character(m_tb[[int_col]][i]) else NA_character_, "NA"),
+      "vs",
+      dplyr::coalesce(if (!is.na(comp_col)) as.character(m_tb[[comp_col]][i]) else NA_character_, "NA")
+    )
+    r_ext <- if (pid %in% names(raw_ext_map)) unname(raw_ext_map[[pid]]) else NA_character_
+    r_sum <- if (pid %in% names(raw_sum_map)) unname(raw_sum_map[[pid]]) else NA_character_
+    
+    vis_rows_ls[[i]] <- tibble::tibble(
+      Paper_id   = rep(pid, 3L),
+      Context    = rep(ctx, 3L),
+      Comparison = rep(comp_str, 3L),
+      Metric     = c("1_Cost", "2_Outcome", "3_CE"),
+      Extracted  = c(
+        fmt_extracted_chr(m_tb$Incremental_Cost[i], NA_character_, m_tb$Cost_CI_Lower[i], m_tb$Cost_CI_Upper[i], m_tb$Cost_CI_Lower_Status[i], m_tb$Cost_CI_Upper_Status[i], 2L),
+        fmt_extracted_chr(m_tb$Incremental_Outcome[i], NA_character_, m_tb$Outcome_CI_Lower[i], m_tb$Outcome_CI_Upper[i], m_tb$Outcome_CI_Lower_Status[i], m_tb$Outcome_CI_Upper_Status[i], 3L),
+        fmt_extracted_chr(m_tb$Cost_Effectiveness_Value[i], m_tb$Cost_Effectiveness_Status[i], m_tb$CE_CI_Lower[i], m_tb$CE_CI_Upper[i], m_tb$CE_CI_Lower_Status[i], m_tb$CE_CI_Upper_Status[i], 2L)
+      ),
+      Source_Text = c(
+        m_tb$Matched_Cost_Ext_Text[i],
+        m_tb$Matched_Outcome_Ext_Text[i],
+        dplyr::coalesce(m_tb$Matched_CE_Ext_Text[i], master_res_chr[i])
+      ),
+      Provenance = c(
+        sprintf("Pt:%s | CI:%s", dplyr::coalesce(m_tb$Cost_Point_Source[i], "NA"), dplyr::coalesce(m_tb$Cost_CI_Source[i], "NA")),
+        sprintf("Pt:%s | CI:%s", dplyr::coalesce(m_tb$Outcome_Point_Source[i], "NA"), dplyr::coalesce(m_tb$Outcome_CI_Source[i], "NA")),
+        sprintf("Pt:%s | CI:%s", dplyr::coalesce(m_tb$CE_Point_Source[i], "NA"), dplyr::coalesce(m_tb$CE_CI_Source[i], "NA"))
+      ),
+      Match_Confidence = c(
+        m_tb$Cost_Match_Confidence[i],
+        m_tb$Outcome_Match_Confidence[i],
+        m_tb$CE_Match_Confidence[i]
+      ),
+      Raw_Extended_Text   = rep(r_ext, 3L),
+      Raw_Summary_CE_Text = rep(r_sum, 3L)
+    )
+  }
+  
+  visual_review_tb <- dplyr::bind_rows(vis_rows_ls)
+  master_ci_tb     <- dplyr::select(m_tb, -".row_id")
   
   list(
     master_ci_tb     = master_ci_tb,
     ext_cost_out_tb  = ext_cost_out_tb,
+    ext_ce_tb        = ext_ce_tb,
     qa_audit_tb      = qa_audit_tb,
     qa_summary_tb    = qa_summary_tb,
-    visual_review_tb = visual_review_tb,
-    ontology_ls      = ontology_ls
+    visual_review_tb = visual_review_tb
   )
 }
-make_extracted_vs_source_tb <- function(master_ci_tb) {
-  fmt_bound <- function(val_dbl, status_chr) {
-    dplyr::case_when(
-      is.na(status_chr) ~ "NA",
-      status_chr == "Numeric" & !is.na(val_dbl) ~ format(round(val_dbl, 4), trim = TRUE, scientific = FALSE),
-      TRUE ~ status_chr
+
+
+make_extracted_vs_source_tb <- function(
+    master_ci_tb,
+    extended_tb = NULL,
+    summary_tb = NULL
+) {
+  fmt_val_ci <- function(pt_num, st_chr, lo_num, hi_num, lo_st, hi_st, digits = 2L) {
+    pt_str <- dplyr::case_when(
+      !is.na(st_chr) & !(st_chr %in% c("Numeric", "")) ~ as.character(st_chr),
+      !is.na(pt_num) ~ formatC(pt_num, format = "f", digits = digits, big.mark = ","),
+      TRUE ~ "NA"
     )
-  }
-  
-  fmt_triad <- function(est_val, lo_dbl, hi_dbl, lo_stat, hi_stat) {
-    est_chr <- ifelse(is.na(est_val), "NA", format(est_val, trim = TRUE, scientific = FALSE))
-    lo_chr  <- fmt_bound(lo_dbl, lo_stat)
-    hi_chr  <- fmt_bound(hi_dbl, hi_stat)
-    ifelse(
-      is.na(est_val) & is.na(lo_stat) & is.na(hi_stat),
-      NA_character_,
-      paste0(est_chr, " [", lo_chr, ", ", hi_chr, "]")
+    lo_str <- dplyr::case_when(
+      !is.na(lo_st) & !(lo_st %in% c("Numeric", "")) ~ as.character(lo_st),
+      !is.na(lo_num) ~ formatC(lo_num, format = "f", digits = digits, big.mark = ","),
+      TRUE ~ "NA"
     )
+    hi_str <- dplyr::case_when(
+      !is.na(hi_st) & !(hi_st %in% c("Numeric", "")) ~ as.character(hi_st),
+      !is.na(hi_num) ~ formatC(hi_num, format = "f", digits = digits, big.mark = ","),
+      TRUE ~ "NA"
+    )
+    paste0(pt_str, " [", lo_str, ", ", hi_str, "]")
   }
   
   base_tb <- master_ci_tb %>%
     dplyr::mutate(
-      .row_id = dplyr::row_number(),
+      .row_ord = dplyr::row_number(),
+      Paper_id = as.character(.data$Paper_id),
       Context = paste(
-        dplyr::coalesce(.data$Perspective, "Persp: NA"),
-        dplyr::coalesce(.data$Time_Horizon, "Horizon: NA"),
-        dplyr::coalesce(.data$Outcome_Measure, "Measure: NA"),
+        dplyr::coalesce(.data$Perspective, "NA"),
+        dplyr::coalesce(.data$Time_Horizon, "NA"),
+        dplyr::coalesce(.data$Outcome_Measure, "NA"),
         sep = " | "
       ),
-      Comparison = paste0(
-        dplyr::coalesce(.data$Final_Intervention, "?"),
-        " vs ",
-        dplyr::coalesce(.data$Final_Comparator, "?")
+      Comparison = paste(
+        dplyr::coalesce(.data$Final_Intervention, "NA"),
+        "vs",
+        dplyr::coalesce(.data$Final_Comparator, "NA")
       )
     )
   
-  dplyr::bind_rows(
-    base_tb %>%
-      dplyr::transmute(
-        .row_id, Paper_id = .data$Paper_id, Context = .data$Context, Comparison = .data$Comparison,
-        Metric = "1_Cost",
-        Extracted = fmt_triad(.data$Incremental_Cost, .data$Cost_CI_Lower, .data$Cost_CI_Upper, .data$Cost_CI_Lower_Status, .data$Cost_CI_Upper_Status),
-        Source_Text = .data$Matched_Cost_Ext_Text,
-        Provenance = paste0("Pt:", dplyr::coalesce(.data$Cost_Point_Source, "NA"), " | CI:", dplyr::coalesce(.data$Cost_CI_Source, "NA")),
-        Match_Confidence = .data$Cost_Match_Confidence
+  cost_rows <- base_tb %>%
+    dplyr::transmute(
+      .row_ord = .data$.row_ord,
+      Paper_id = .data$Paper_id,
+      Context = .data$Context,
+      Comparison = .data$Comparison,
+      Metric = "1_Cost",
+      Extracted = fmt_val_ci(
+        .data$Incremental_Cost, NA_character_,
+        .data$Cost_CI_Lower, .data$Cost_CI_Upper,
+        .data$Cost_CI_Lower_Status, .data$Cost_CI_Upper_Status,
+        digits = 2L
       ),
-    base_tb %>%
-      dplyr::transmute(
-        .row_id, Paper_id = .data$Paper_id, Context = .data$Context, Comparison = .data$Comparison,
-        Metric = "2_Outcome",
-        Extracted = fmt_triad(.data$Incremental_Outcome, .data$Outcome_CI_Lower, .data$Outcome_CI_Upper, .data$Outcome_CI_Lower_Status, .data$Outcome_CI_Upper_Status),
-        Source_Text = .data$Matched_Outcome_Ext_Text,
-        Provenance = paste0("Pt:", dplyr::coalesce(.data$Outcome_Point_Source, "NA"), " | CI:", dplyr::coalesce(.data$Outcome_CI_Source, "NA")),
-        Match_Confidence = .data$Outcome_Match_Confidence
+      Source_Text = .data$Matched_Cost_Ext_Text,
+      Provenance = paste0(
+        "Pt:", dplyr::coalesce(.data$Cost_Point_Source, "NA"),
+        " | CI:", dplyr::coalesce(.data$Cost_CI_Source, "NA")
       ),
-    base_tb %>%
-      dplyr::transmute(
-        .row_id, Paper_id = .data$Paper_id, Context = .data$Context, Comparison = .data$Comparison,
-        Metric = "3_CE",
-        Extracted = fmt_triad(
-          dplyr::coalesce(as.character(.data$Cost_Effectiveness_Value), .data$Cost_Effectiveness_Status),
-          .data$CE_CI_Lower, .data$CE_CI_Upper, .data$CE_CI_Lower_Status, .data$CE_CI_Upper_Status
-        ),
-        Source_Text = .data$Final_Result_Text,
-        Provenance = "Master_Original",
-        Match_Confidence = "Direct"
-      )
-  ) %>%
-    dplyr::arrange(.data$.row_id, .data$Metric) %>%
-    dplyr::select(-".row_id")
+      Match_Confidence = dplyr::coalesce(.data$Cost_Match_Confidence, "Unmatched")
+    )
+  
+  out_rows <- base_tb %>%
+    dplyr::transmute(
+      .row_ord = .data$.row_ord,
+      Paper_id = .data$Paper_id,
+      Context = .data$Context,
+      Comparison = .data$Comparison,
+      Metric = "2_Outcome",
+      Extracted = fmt_val_ci(
+        .data$Incremental_Outcome, NA_character_,
+        .data$Outcome_CI_Lower, .data$Outcome_CI_Upper,
+        .data$Outcome_CI_Lower_Status, .data$Outcome_CI_Upper_Status,
+        digits = 3L
+      ),
+      Source_Text = .data$Matched_Outcome_Ext_Text,
+      Provenance = paste0(
+        "Pt:", dplyr::coalesce(.data$Outcome_Point_Source, "NA"),
+        " | CI:", dplyr::coalesce(.data$Outcome_CI_Source, "NA")
+      ),
+      Match_Confidence = dplyr::coalesce(.data$Outcome_Match_Confidence, "Unmatched")
+    )
+  
+  ce_source_vec <- dplyr::if_else(
+    !is.na(base_tb$Matched_CE_Ext_Text),
+    paste0("Master: ", dplyr::coalesce(base_tb$Final_Result_Text, "NA"), " || Ext: ", base_tb$Matched_CE_Ext_Text),
+    as.character(base_tb$Final_Result_Text)
+  )
+  
+  ce_rows <- base_tb %>%
+    dplyr::transmute(
+      .row_ord = .data$.row_ord,
+      Paper_id = .data$Paper_id,
+      Context = .data$Context,
+      Comparison = .data$Comparison,
+      Metric = "3_CE",
+      Extracted = fmt_val_ci(
+        .data$Cost_Effectiveness_Value, .data$Cost_Effectiveness_Status,
+        .data$CE_CI_Lower, .data$CE_CI_Upper,
+        .data$CE_CI_Lower_Status, .data$CE_CI_Upper_Status,
+        digits = 2L
+      ),
+      Source_Text = ce_source_vec,
+      Provenance = paste0(
+        "Pt:", dplyr::coalesce(.data$CE_Point_Source, "Master_Original"),
+        " | CI:", dplyr::coalesce(.data$CE_CI_Source, "NA")
+      ),
+      Match_Confidence = dplyr::coalesce(.data$CE_Match_Confidence, "Direct")
+    )
+  
+  vis_tb <- dplyr::bind_rows(cost_rows, out_rows, ce_rows) %>%
+    dplyr::arrange(.data$.row_ord, .data$Metric) %>%
+    dplyr::select(-".row_ord")
+  
+  # Join 37 raw extended results (1 row per Paper_id)
+  if (!is.null(extended_tb) && nrow(extended_tb) > 0L) {
+    e_id_col <- intersect(c("Paper_id", "paper_id"), names(extended_tb))[1L]
+    e_txt_col <- intersect(c("Results", "Result", "Text"), names(extended_tb))[1L]
+    if (!is.na(e_id_col) && !is.na(e_txt_col)) {
+      ext_lookup_tb <- extended_tb %>%
+        dplyr::transmute(
+          Paper_id = as.character(.data[[e_id_col]]),
+          .raw_ext = stringr::str_squish(as.character(.data[[e_txt_col]]))
+        ) %>%
+        dplyr::filter(!is.na(.data$Paper_id), !is.na(.data$.raw_ext), nzchar(.data$.raw_ext)) %>%
+        dplyr::group_by(.data$Paper_id) %>%
+        dplyr::summarise(
+          Raw_Extended_Text = paste(unique(.data$.raw_ext), collapse = "\n---\n"),
+          .groups = "drop"
+        )
+      vis_tb <- dplyr::left_join(vis_tb, ext_lookup_tb, by = "Paper_id")
+    }
+  }
+  
+  # Join 43 raw summary CE results (collapsed per Paper_id to prevent row duplication)
+  if (!is.null(summary_tb) && nrow(summary_tb) > 0L) {
+    s_id_col <- intersect(c("Paper_id", "paper_id"), names(summary_tb))[1L]
+    if (!is.na(s_id_col)) {
+      s_ctx_cols <- intersect(c("Perspective", "Time_Horizon", "Outcome_Measure", "Final_Intervention", "Intervention"), names(summary_tb))
+      s_txt_cols <- get_summary_ce_result_cols(summary_tb)
+      if (length(s_txt_cols) == 0L) {
+        s_txt_cols <- setdiff(
+          names(summary_tb)[vapply(summary_tb, is.character, logical(1L))],
+          c(s_id_col, s_ctx_cols)
+        )
+      }
+      if (length(s_txt_cols) > 0L) {
+        s_raw_vec <- apply(summary_tb[, s_txt_cols, drop = FALSE], 1L, function(r) {
+          vals <- stringr::str_squish(as.character(r))
+          vals <- vals[!is.na(vals) & nzchar(vals)]
+          paste(unique(vals), collapse = " | ")
+        })
+        s_ctx_vec <- if (length(s_ctx_cols) > 0L) {
+          apply(summary_tb[, s_ctx_cols, drop = FALSE], 1L, function(r) {
+            vals <- stringr::str_squish(as.character(r))
+            vals <- vals[!is.na(vals) & nzchar(vals)]
+            if (length(vals) == 0L) "" else paste0("[", paste(vals, collapse = " | "), "] ")
+          })
+        } else {
+          rep("", nrow(summary_tb))
+        }
+        
+        sum_lookup_tb <- tibble::tibble(
+          Paper_id = as.character(summary_tb[[s_id_col]]),
+          .ctx_tag = s_ctx_vec,
+          .raw_sum = s_raw_vec
+        ) %>%
+          dplyr::filter(!is.na(.data$Paper_id), !is.na(.data$.raw_sum), nzchar(.data$.raw_sum)) %>%
+          dplyr::group_by(.data$Paper_id) %>%
+          dplyr::mutate(
+            .entry = dplyr::if_else(
+              dplyr::n() > 1L & nzchar(.data$.ctx_tag),
+              paste0(.data$.ctx_tag, .data$.raw_sum),
+              .data$.raw_sum
+            )
+          ) %>%
+          dplyr::summarise(
+            Raw_Summary_CE_Text = paste(unique(.data$.entry), collapse = "\n---\n"),
+            .groups = "drop"
+          )
+        
+        vis_tb <- dplyr::left_join(vis_tb, sum_lookup_tb, by = "Paper_id")
+      }
+    }
+  }
+  
+  vis_tb
 }
 
 
@@ -5292,6 +6876,298 @@ make_grain_conflict_audit <- function(
     dplyr::group_by(dplyr::across(dplyr::all_of(grain_cols_chr))) %>%
     dplyr::filter(dplyr::n() > 1) %>%
     dplyr::ungroup()
+}
+make_he_input_contract_ls <- function() {
+  list(
+    extended = tibble::tribble(
+      ~canonical,               ~required, ~aliases,
+      "Paper_id",               TRUE,      c("Paper_id", "paper_id", "PAPER_ID", "Study_ID"),
+      "Results",                TRUE,      c("Results", "Result", "Text", "Results_Text"),
+      "Author_Year",            TRUE,      c("Author_Year", "Citation", "Study_Label", "Author"),
+      "Country",                TRUE,      c("Country", "Study_Country", "Setting_Country"),
+      "Year_of_Pricing",        FALSE,     c("Year_of_Pricing", "Price_Year", "Costing_Year", "Year of pricing & Discounting"),
+      "ICER_Text",              FALSE,     c("ICER_Text", "ICER", "ICER_ROI_BCR", "Cost_Effectiveness"),
+      "Population extract",     FALSE,     c("Population extract", "Population_Extract", "Population"),
+      "Diagnosis",              FALSE,     c("Diagnosis", "Condition"),
+      "Setting_Category",       FALSE,     c("Setting_Category", "Setting"),
+      "Study design (Cleaned)", FALSE,     c("Study design (Cleaned)", "Study_Design", "Study design"),
+      "Intervention_Category",  FALSE,     c("Intervention_Category", "Intervention Category")
+    ),
+    summary = tibble::tribble(
+      ~canonical,                      ~required, ~aliases,
+      "Paper_id",                      TRUE,      c("Paper_id", "paper_id", "PAPER_ID", "Study_ID"),
+      "Year of pricing & Discounting", FALSE,     c("Year of pricing & Discounting", "Year_of_Pricing", "Price_Year"),
+      "Quality",                       FALSE,     c("Quality", "Study_Quality"),
+      "Raw_Sum_Costs_Col",             FALSE,     c("Costs", "Incremental Costs", "Cost_Results", "Costs_Text"),
+      "Raw_Sum_Out_Col",               FALSE,     c("Outcomes", "Incremental Outcomes", "Outcome_Results", "Outcomes_Text")
+    )
+  )
+}
+make_he_extraction_ontology_ls <- function(
+    cost_priority_chr = c("total_first", "healthcare_first", "any")
+) {
+  cost_priority_chr <- match.arg(cost_priority_chr)
+  
+  list(
+    cost_priority_chr = cost_priority_chr,
+    
+    currency_re_chr = "(?i)(?:AUD\\$|USD\\$|NZD\\$|CAD\\$|SGD\\$|HK\\$|A\\$|AU\\$|US\\$|NZ\\$|CA\\$|C\\$|S\\$|R\\$|\\bAUD\\b|\\bUSD\\b|\\bGBP\\b|\\bEUR\\b|\\bCAD\\b|\\bNZD\\b|\\bSGD\\b|\\bHKD\\b|\\bJPY\\b|\\bCNY\\b|\\bRMB\\b|\\bCHF\\b|\\bSEK\\b|\\bDKK\\b|\\bNOK\\b|\\bINR\\b|\\bZAR\\b|\\bBRL\\b|\\bMXN\\b|\\bKRW\\b|\\$|£|€|¥|₹|₩)",
+    
+    # Require attached single-letter suffixes (62M) vs optional space for full words (18.2 million)
+    multipliers_tb = tibble::tribble(
+      ~pattern,                                      ~factor,
+      "(?i)\\d(?:\\s*(?:billion|bn)|[b])\\b",         1e9,
+      "(?i)\\d(?:\\s*(?:million|mn)|[m])\\b",         1e6,
+      "(?i)\\d(?:\\s*(?:thousand)|[k])\\b",           1e3
+    ),
+    
+    scale_multipliers = c(
+      billion = 1e9, bn = 1e9, b = 1e9,
+      million = 1e6, mn = 1e6, m = 1e6,
+      thousand = 1e3, k = 1e3
+    ),
+    
+    # Clinical scale names containing numbers so they are never mistaken for point estimates
+    scale_names_re_chr = "(?i)\\b(?:K10|PHQ[- ]?9|GAD[- ]?7|EQ[- ]?5D(?:[- ]?[35]L)?|SF[- ]?(?:6D|12|36)|GHQ[- ]?12|AQoL[- ]?(?:4D|8D)|CHU[- ]?9D|HUI[- ]?[23]|BDI[- ]?(?:II|2))\\b",
+    
+    perspectives_tb = tibble::tribble(
+      ~pattern,                                                                                       ~label,
+      "societal",                                                                                     "Societal",
+      "payer|third[- ]party|government|public\\s+sector|(?:department|ministry)\\s+of\\s+health|medicare|nhs|medicaid", "Payer",
+      "(?:mental\\s+)?health[- ]?(?:sector|system|care)|healthcare|clinical|provider",                "Healthcare"
+    ),
+    
+    outcome_measures_tb = tibble::tribble(
+      ~pattern,                            ~label,
+      "\\bqalys?\\b",                      "QALY",
+      "\\bdalys?\\b",                      "DALY",
+      "\\blygs?\\b|\\blife[- ]?years?\\b", "LYG",
+      "\\bmadrs\\b",                       "MADRS",
+      "\\bk10\\b",                         "K10",
+      "\\bpsp\\b",                         "PSP",
+      "\\bphq[- ]?9\\b",                   "PHQ9",
+      "\\bgad[- ]?7\\b",                   "GAD7",
+      "\\beq[- ]?5d(?:[- ]?[35]l)?\\b",    "EQ-5D",
+      "\\bsf[- ]?36\\b",                   "SF-36",
+      "\\bsf[- ]?12\\b",                   "SF-12",
+      "\\bsf[- ]?6d\\b",                   "SF-6D",
+      "\\bghq[- ]?12\\b",                  "GHQ-12",
+      "\\bmde\\b",                         "MDE_DAY",
+      "\\brelapses?\\b",                   "RELAPSE",
+      "\\bremissions?\\b",                 "REMISSION",
+      "\\brecover(?:y|ed)\\b",             "RECOVERY"
+    ),
+    
+    cost_negation_re_chr = "(?i)\\b(?:cost\\s+savings?|net\\s+savings?|cost\\s+reduction|lower|less|cheaper)\\b",
+    
+    headers_ls = list(
+      cost_re_chr    = "^(?:incremental\\s+(?:health\\s*care\\s+)?costs?|net\\s+costs?|cost\\s+savings?)\\b",
+      outcome_re_chr = "^incremental\\s+(?:clinical\\s+)?(?:outcomes?|qalys?|dalys?|effectiveness|effects?|utility|utilities)\\b",
+      ce_excl_re_chr = "(?i)\\b(icer|icur|cost[- ]effectiveness|cost[- ]utility|inmb|nmb|roi|bcr)\\b|(?:per|/)\\s*(qalys?|dalys?|points?|cases?|relapses?|remissions?|life[- ]?years?)\\b",
+      ci_pref_re_chr = "(?i)(?:90%|95%|99%)?(?:\\s+[a-z-]+){0,3}?\\s*(?:cr?i|ui|uncertainty interval|confidence interval)[:\\s]*",
+      hc_util_re_chr = "health\\s*care\\s*utili[sz]ation|healthcare\\s*utili[sz]ation|utili[sz]ation"
+    ),
+    
+    valid_status_ls = list(
+      cost    = c("Numeric", "Cost saving", "Cost increasing"),
+      outcome = c("Numeric", "Superior", "Inferior"),
+      ce      = c("Numeric", "Dominant", "Dominated")
+    )
+  )
+}
+make_he_pipeline_config_ls <- function(
+    target_country_chr          = "Australia",
+    target_currency_chr         = "AUD",
+    target_price_year_int       = 2024L,
+    cost_priority_chr           = "total_first",
+    tie_policy_chr              = "flag_and_leave_na",
+    ccemg_order_chr             = "inflate_then_ppp",
+    missing_recent_index_chr    = "extrapolate_cagr",
+    macro_cache_path_chr        = "data/cache/macro_index_tb.rds",
+    refresh_macro_cache_lgl     = FALSE,
+    grain_cols_chr              = c(
+      "Paper_id", "Final_Intervention", "Final_Comparator",
+      "Perspective", "Time_Horizon", "Outcome_Measure", "Statistic_Type"
+    ),
+    ontology_ls                 = make_he_extraction_ontology_ls(cost_priority_chr),
+    ce_source_overrides_tb      = NULL, # Gate 1: Paper_id, [Perspective, Time_Horizon, Final_Intervention, Final_Comparator], Chosen_Source
+    qa_overrides_tb             = NULL, # Gate 2: Paper_id, [context cols], Field_Name, Override_Value, Reason
+    study_meta_overrides_tb     = NULL, # Gate 3: Paper_id, Country, Source_Currency, Source_Price_Year, Reason
+    custom_health_overrides_tb  = NULL, # Gate 3 (optional): ISO3, Year, Health_Price_Index, Health_Price_Source
+    custom_input_renames_ls     = list() # Stage 0 (optional): per-sheet c(Canonical = "Raw_Col") for new data cuts
+) {
+  list(
+    target_country_chr         = target_country_chr,
+    target_currency_chr        = target_currency_chr,
+    target_price_year_int      = as.integer(target_price_year_int),
+    cost_priority_chr          = cost_priority_chr,
+    tie_policy_chr             = tie_policy_chr,
+    ccemg_order_chr            = ccemg_order_chr,
+    missing_recent_index_chr   = missing_recent_index_chr,
+    macro_cache_path_chr       = macro_cache_path_chr,
+    refresh_macro_cache_lgl    = refresh_macro_cache_lgl,
+    grain_cols_chr             = grain_cols_chr,
+    ontology_ls                = ontology_ls,
+    ce_source_overrides_tb     = ce_source_overrides_tb,
+    qa_overrides_tb            = qa_overrides_tb,
+    study_meta_overrides_tb    = study_meta_overrides_tb,
+    custom_health_overrides_tb = custom_health_overrides_tb,
+    custom_input_renames_ls    = custom_input_renames_ls
+  )
+}
+make_he_pipeline_results_ls <- function(
+    raw_data_ls,
+    assemble_master_fn, # Wraps your Stage 1 master-assembly steps: fn(adapted_inputs_ls, config_ls) -> list(master_tb, ce_comparison_tb, ...)
+    config_ls = make_he_pipeline_config_ls(),
+    stop_after_stage_chr = c("stage5_export", "stage0_schema", "stage1_master", "stage2_extract", "stage3_pricing", "stage4_harmonise"),
+    html_out_path_chr = NULL,
+    open_browser_lgl = FALSE
+) {
+  stop_after_stage_chr <- match.arg(stop_after_stage_chr)
+  res_ls <- list(config_ls = config_ls, review_gates = list())
+  
+  # --- STAGE 0: Schema Validation & Input Adaptation ---
+  res_ls$schema_report_tb <- validate_input_schema(raw_data_ls, strict_lgl = TRUE)
+  res_ls$adapted_inputs_ls <- adapt_input_data_ls(
+    raw_data_ls       = raw_data_ls,
+    schema_report_tb  = res_ls$schema_report_tb,
+    custom_renames_ls = config_ls$custom_input_renames_ls
+  )
+  if (stop_after_stage_chr == "stage0_schema") return(res_ls)
+  
+  # --- STAGE 1: Master Table Assembly & Gate 1 Review ---
+  s1_ls <- assemble_master_fn(res_ls$adapted_inputs_ls, config_ls)
+  master_tb <- s1_ls$master_tb
+  
+  if (!is.null(s1_ls$ce_comparison_tb)) {
+    master_tb <- transform_to_chosen_ce_source(
+      master_tb           = master_tb,
+      ce_comparison_tb    = s1_ls$ce_comparison_tb,
+      default_source_chr  = "summary",
+      source_overrides_tb = config_ls$ce_source_overrides_tb
+    )
+  }
+  
+  validation_tb <- validate_master_table(master_tb, config_ls$grain_cols_chr)
+  res_ls$stage1_ls <- list(
+    master_tb        = master_tb,
+    validation_tb    = validation_tb,
+    grain_audit_tb   = make_grain_conflict_audit(master_tb, config_ls$grain_cols_chr),
+    ce_comparison_tb = s1_ls$ce_comparison_tb
+  )
+  res_ls$review_gates$gate1_ontology_and_grain <- list(
+    validation_tb     = validation_tb,
+    warning_queue_tb  = make_warning_flagged_candidates_tb(master_tb, validation_tb, s1_ls$ce_comparison_tb)
+  )
+  if (stop_after_stage_chr == "stage1_master") return(res_ls)
+  
+  # --- STAGE 2: Uncertainty Extraction, Backfill & Gate 2 Review ---
+  he_pipe_ls <- make_extraction_results_ls(
+    master_tb                    = master_tb,
+    extended_tb                  = res_ls$adapted_inputs_ls$extended,
+    summary_tb                   = res_ls$adapted_inputs_ls$summary,
+    cost_priority_chr            = config_ls$cost_priority_chr,
+    backfill_point_estimates_lgl = TRUE,
+    tie_policy_chr               = config_ls$tie_policy_chr,
+    overrides_tb                 = NULL, # Apply standardized long-format overrides below
+    ontology_ls                  = config_ls$ontology_ls
+  )
+  
+  if (!is.null(config_ls$qa_overrides_tb) && nrow(config_ls$qa_overrides_tb) > 0L) {
+    he_pipe_ls$master_ci_tb <- transform_with_he_qa_overrides(
+      master_ci_tb = he_pipe_ls$master_ci_tb,
+      overrides_tb = config_ls$qa_overrides_tb
+    )
+    he_pipe_ls$qa_audit_tb <- make_he_qa_audit_tb(he_pipe_ls$master_ci_tb, config_ls$ontology_ls)
+  }
+  
+  he_pipe_ls$unmatched_ext_tb <- make_unmatched_ext_audit_tb(
+    master_ci_tb    = he_pipe_ls$master_ci_tb,
+    ext_cost_out_tb = he_pipe_ls$ext_cost_out_tb
+  )
+  he_pipe_ls$visual_review_tb <- make_extracted_vs_source_tb(
+    master_ci_tb = he_pipe_ls$master_ci_tb,
+    extended_tb  = res_ls$adapted_inputs_ls$extended,
+    summary_tb   = res_ls$adapted_inputs_ls$summary
+  )
+  
+  res_ls$stage2_ls <- he_pipe_ls
+  res_ls$review_gates$gate2_extraction_qa <- list(
+    qa_summary_tb    = he_pipe_ls$qa_summary_tb,
+    flagged_audit_tb = dplyr::filter(he_pipe_ls$qa_audit_tb, !is.na(.data$QA_Flags)),
+    unmatched_ext_tb = he_pipe_ls$unmatched_ext_tb
+  )
+  if (stop_after_stage_chr == "stage2_extract") return(res_ls)
+  
+  # --- STAGE 3: Study Pricing Metadata, Macro Indexing & Gate 3 Review ---
+  study_meta_tb <- make_study_meta_tb(
+    he_pipe_ls            = he_pipe_ls,
+    raw_data_ls           = res_ls$adapted_inputs_ls,
+    manual_overrides_tb   = config_ls$study_meta_overrides_tb,
+    target_price_year_int = config_ls$target_price_year_int
+  )
+  
+  macro_index_tb <- make_macro_index_tb(
+    cache_path_chr             = config_ls$macro_cache_path_chr,
+    refresh_cache_lgl          = config_ls$refresh_macro_cache_lgl,
+    custom_health_overrides_tb = config_ls$custom_health_overrides_tb
+  )
+  
+  paper_conversion_tb <- make_paper_conversion_tb(
+    study_meta_tb            = study_meta_tb,
+    macro_index_tb           = macro_index_tb,
+    target_country_chr       = config_ls$target_country_chr,
+    target_currency_chr      = config_ls$target_currency_chr,
+    target_price_year_int    = config_ls$target_price_year_int,
+    ccemg_order_chr          = config_ls$ccemg_order_chr,
+    missing_recent_index_chr = config_ls$missing_recent_index_chr
+  )
+  
+  res_ls$stage3_ls <- list(
+    study_meta_tb       = study_meta_tb,
+    macro_index_tb      = macro_index_tb,
+    paper_conversion_tb = paper_conversion_tb
+  )
+  res_ls$review_gates$gate3_pricing_meta <- list(
+    pricing_issues_tb = study_meta_tb %>%
+      dplyr::filter(
+        .data$Price_Year_Mismatch_Lgl |
+          stringr::str_starts(.data$Price_Year_Source, "Fallback_|Missing") |
+          .data$Currency_Source %in% c("Country_Default", "Missing")
+      ),
+    missing_factors_tb = paper_conversion_tb %>%
+      dplyr::filter(is.na(.data$Health_Combined_Factor) | is.na(.data$General_Combined_Factor))
+  )
+  if (stop_after_stage_chr == "stage3_pricing") return(res_ls)
+  
+  # --- STAGE 4: PPP/CPI Harmonisation & Reviewer Audit ---
+  res_ls$inflation_audit_ls <- make_inflation_audit_ls(he_pipe_ls)
+  res_ls$stage4_ls <- make_ppp_cpi_harmonised_ls(
+    he_pipe_ls            = he_pipe_ls,
+    paper_conversion_tb   = paper_conversion_tb,
+    target_currency_chr   = config_ls$target_currency_chr,
+    target_price_year_int = config_ls$target_price_year_int
+  )
+  if (stop_after_stage_chr == "stage4_harmonise") return(res_ls)
+  
+  # --- STAGE 5: Visual QA Report & Export ---
+  res_ls$visual_compare_tb <- make_visual_compare_tb(
+    harm_ls           = res_ls$stage4_ls,
+    study_meta_tb     = study_meta_tb,
+    adapted_inputs_ls = res_ls$adapted_inputs_ls
+  )
+  
+  if (!is.null(html_out_path_chr)) {
+    res_ls$html_report_path_chr <- write_visual_compare_html(
+      visual_compare_tb     = res_ls$visual_compare_tb,
+      file_path_chr         = html_out_path_chr,
+      target_currency_chr   = config_ls$target_currency_chr,
+      target_price_year_int = config_ls$target_price_year_int,
+      open_browser_lgl      = open_browser_lgl
+    )
+  }
+  
+  res_ls
 }
 make_he_qa_audit_tb <- function(
     master_ci_tb,
@@ -5312,54 +7188,28 @@ make_he_qa_audit_tb <- function(
   }
   
   n_rows <- nrow(master_ci_tb)
-  
-  orig_cost_num <- if ("Master_Orig_Cost" %in% names(master_ci_tb)) {
-    suppressWarnings(as.numeric(master_ci_tb$Master_Orig_Cost))
-  } else {
-    suppressWarnings(as.numeric(master_ci_tb$Incremental_Cost))
+  get_num_col <- function(nm, fallback_nm = NULL) {
+    if (nm %in% names(master_ci_tb)) suppressWarnings(as.numeric(master_ci_tb[[nm]]))
+    else if (!is.null(fallback_nm) && fallback_nm %in% names(master_ci_tb)) suppressWarnings(as.numeric(master_ci_tb[[fallback_nm]]))
+    else rep(NA_real_, n_rows)
+  }
+  get_chr_col <- function(nm) {
+    if (nm %in% names(master_ci_tb)) dplyr::coalesce(master_ci_tb[[nm]], "") else rep("", n_rows)
   }
   
-  orig_out_num <- if ("Master_Orig_Outcome" %in% names(master_ci_tb)) {
-    suppressWarnings(as.numeric(master_ci_tb$Master_Orig_Outcome))
-  } else {
-    suppressWarnings(as.numeric(master_ci_tb$Incremental_Outcome))
-  }
+  orig_cost_num <- get_num_col("Master_Orig_Cost", "Incremental_Cost")
+  orig_out_num  <- get_num_col("Master_Orig_Outcome", "Incremental_Outcome")
+  orig_ce_num   <- get_num_col("Master_Orig_CE", "Cost_Effectiveness_Value")
+  ext_cost_num  <- get_num_col("Ext_Matched_Cost")
+  ext_out_num   <- get_num_col("Ext_Matched_Outcome")
+  ext_ce_num    <- get_num_col("Ext_Matched_CE")
   
-  ext_cost_num <- if ("Ext_Matched_Cost" %in% names(master_ci_tb)) {
-    suppressWarnings(as.numeric(master_ci_tb$Ext_Matched_Cost))
-  } else {
-    rep(NA_real_, n_rows)
-  }
-  
-  ext_out_num <- if ("Ext_Matched_Outcome" %in% names(master_ci_tb)) {
-    suppressWarnings(as.numeric(master_ci_tb$Ext_Matched_Outcome))
-  } else {
-    rep(NA_real_, n_rows)
-  }
-  
-  cost_pt_src <- if ("Cost_Point_Source" %in% names(master_ci_tb)) {
-    dplyr::coalesce(master_ci_tb$Cost_Point_Source, "")
-  } else {
-    rep("", n_rows)
-  }
-  
-  out_pt_src <- if ("Outcome_Point_Source" %in% names(master_ci_tb)) {
-    dplyr::coalesce(master_ci_tb$Outcome_Point_Source, "")
-  } else {
-    rep("", n_rows)
-  }
-  
-  cost_conf <- if ("Cost_Match_Confidence" %in% names(master_ci_tb)) {
-    dplyr::coalesce(master_ci_tb$Cost_Match_Confidence, "")
-  } else {
-    rep("", n_rows)
-  }
-  
-  out_conf <- if ("Outcome_Match_Confidence" %in% names(master_ci_tb)) {
-    dplyr::coalesce(master_ci_tb$Outcome_Match_Confidence, "")
-  } else {
-    rep("", n_rows)
-  }
+  cost_pt_src <- get_chr_col("Cost_Point_Source")
+  out_pt_src  <- get_chr_col("Outcome_Point_Source")
+  ce_pt_src   <- get_chr_col("CE_Point_Source")
+  cost_conf   <- get_chr_col("Cost_Match_Confidence")
+  out_conf    <- get_chr_col("Outcome_Match_Confidence")
+  ce_conf     <- get_chr_col("CE_Match_Confidence")
   
   v_cost <- ontology_ls$valid_status_ls$cost
   v_out  <- ontology_ls$valid_status_ls$outcome
@@ -5371,81 +7221,24 @@ make_he_qa_audit_tb <- function(
       out_num  = suppressWarnings(as.numeric(.data$Incremental_Outcome)),
       ce_num   = suppressWarnings(as.numeric(.data$Cost_Effectiveness_Value)),
       
-      # 1. Cost checks
-      f_cost_asym = dplyr::if_else(
-        xor(is.na(.data$Cost_CI_Lower_Status), is.na(.data$Cost_CI_Upper_Status)),
-        "COST_ASYMMETRIC_BOUNDS", NA_character_
-      ),
-      f_cost_inv = dplyr::if_else(
-        !is.na(.data$Cost_CI_Lower) & !is.na(.data$Cost_CI_Upper) &
-          (.data$Cost_CI_Lower > .data$Cost_CI_Upper),
-        "COST_LOWER_GT_UPPER", NA_character_
-      ),
-      f_cost_oob = dplyr::if_else(
-        !is.na(.data$cost_num) & (
-          (!is.na(.data$Cost_CI_Lower) & .data$cost_num < (.data$Cost_CI_Lower - 1e-6)) |
-            (!is.na(.data$Cost_CI_Upper) & .data$cost_num > (.data$Cost_CI_Upper + 1e-6))
-        ),
-        "COST_POINT_OUTSIDE_CI", NA_character_
-      ),
-      f_cost_disagree = dplyr::if_else(
-        !is.na(orig_cost_num) & !is.na(ext_cost_num) &
-          cost_pt_src != "QA_Override" &
-          abs(orig_cost_num - ext_cost_num) > pmax(1, 0.02 * abs(orig_cost_num)),
-        "COST_MASTER_EXT_DISAGREE", NA_character_
-      ),
-      f_cost_tie = dplyr::if_else(
-        cost_conf == "Ambiguous_Tie",
-        "COST_AMBIGUOUS_TIE", NA_character_
-      ),
+      f_cost_asym = dplyr::if_else(xor(is.na(.data$Cost_CI_Lower_Status), is.na(.data$Cost_CI_Upper_Status)), "COST_ASYMMETRIC_BOUNDS", NA_character_),
+      f_cost_inv  = dplyr::if_else(!is.na(.data$Cost_CI_Lower) & !is.na(.data$Cost_CI_Upper) & (.data$Cost_CI_Lower > .data$Cost_CI_Upper), "COST_LOWER_GT_UPPER", NA_character_),
+      f_cost_oob  = dplyr::if_else(!is.na(.data$cost_num) & ((!is.na(.data$Cost_CI_Lower) & .data$cost_num < (.data$Cost_CI_Lower - 1e-6)) | (!is.na(.data$Cost_CI_Upper) & .data$cost_num > (.data$Cost_CI_Upper + 1e-6))), "COST_POINT_OUTSIDE_CI", NA_character_),
+      f_cost_disagree = dplyr::if_else(!is.na(orig_cost_num) & !is.na(ext_cost_num) & cost_pt_src != "QA_Override" & abs(orig_cost_num - ext_cost_num) > pmax(1, 0.02 * abs(orig_cost_num)), "COST_MASTER_EXT_DISAGREE", NA_character_),
+      f_cost_tie  = dplyr::if_else(cost_conf == "Ambiguous_Tie", "COST_AMBIGUOUS_TIE", NA_character_),
       
-      # 2. Outcome checks
-      f_out_asym = dplyr::if_else(
-        xor(is.na(.data$Outcome_CI_Lower_Status), is.na(.data$Outcome_CI_Upper_Status)),
-        "OUTCOME_ASYMMETRIC_BOUNDS", NA_character_
-      ),
-      f_out_inv = dplyr::if_else(
-        !is.na(.data$Outcome_CI_Lower) & !is.na(.data$Outcome_CI_Upper) &
-          (.data$Outcome_CI_Lower > .data$Outcome_CI_Upper),
-        "OUTCOME_LOWER_GT_UPPER", NA_character_
-      ),
-      f_out_oob = dplyr::if_else(
-        !is.na(.data$out_num) & (
-          (!is.na(.data$Outcome_CI_Lower) & .data$out_num < (.data$Outcome_CI_Lower - 1e-6)) |
-            (!is.na(.data$Outcome_CI_Upper) & .data$out_num > (.data$Outcome_CI_Upper + 1e-6))
-        ),
-        "OUTCOME_POINT_OUTSIDE_CI", NA_character_
-      ),
-      f_out_disagree = dplyr::if_else(
-        !is.na(orig_out_num) & !is.na(ext_out_num) &
-          out_pt_src != "QA_Override" &
-          abs(orig_out_num - ext_out_num) > pmax(1e-3, 0.02 * abs(orig_out_num)),
-        "OUTCOME_MASTER_EXT_DISAGREE", NA_character_
-      ),
-      f_out_tie = dplyr::if_else(
-        out_conf == "Ambiguous_Tie",
-        "OUTCOME_AMBIGUOUS_TIE", NA_character_
-      ),
+      f_out_asym = dplyr::if_else(xor(is.na(.data$Outcome_CI_Lower_Status), is.na(.data$Outcome_CI_Upper_Status)), "OUTCOME_ASYMMETRIC_BOUNDS", NA_character_),
+      f_out_inv  = dplyr::if_else(!is.na(.data$Outcome_CI_Lower) & !is.na(.data$Outcome_CI_Upper) & (.data$Outcome_CI_Lower > .data$Outcome_CI_Upper), "OUTCOME_LOWER_GT_UPPER", NA_character_),
+      f_out_oob  = dplyr::if_else(!is.na(.data$out_num) & ((!is.na(.data$Outcome_CI_Lower) & .data$out_num < (.data$Outcome_CI_Lower - 1e-6)) | (!is.na(.data$Outcome_CI_Upper) & .data$out_num > (.data$Outcome_CI_Upper + 1e-6))), "OUTCOME_POINT_OUTSIDE_CI", NA_character_),
+      f_out_disagree = dplyr::if_else(!is.na(orig_out_num) & !is.na(ext_out_num) & out_pt_src != "QA_Override" & abs(orig_out_num - ext_out_num) > pmax(1e-3, 0.02 * abs(orig_out_num)), "OUTCOME_MASTER_EXT_DISAGREE", NA_character_),
+      f_out_tie  = dplyr::if_else(out_conf == "Ambiguous_Tie", "OUTCOME_AMBIGUOUS_TIE", NA_character_),
       
-      # 3. Cost-effectiveness (ICER/INMB/ROI) checks
-      f_ce_asym = dplyr::if_else(
-        xor(is.na(.data$CE_CI_Lower_Status), is.na(.data$CE_CI_Upper_Status)),
-        "CE_ASYMMETRIC_BOUNDS", NA_character_
-      ),
-      f_ce_inv = dplyr::if_else(
-        !is.na(.data$CE_CI_Lower) & !is.na(.data$CE_CI_Upper) &
-          (.data$CE_CI_Lower > .data$CE_CI_Upper),
-        "CE_LOWER_GT_UPPER", NA_character_
-      ),
-      f_ce_oob = dplyr::if_else(
-        !is.na(.data$ce_num) & (
-          (!is.na(.data$CE_CI_Lower) & .data$ce_num < (.data$CE_CI_Lower - 1e-6)) |
-            (!is.na(.data$CE_CI_Upper) & .data$ce_num > (.data$CE_CI_Upper + 1e-6))
-        ),
-        "CE_POINT_OUTSIDE_CI", NA_character_
-      ),
+      f_ce_asym = dplyr::if_else(xor(is.na(.data$CE_CI_Lower_Status), is.na(.data$CE_CI_Upper_Status)), "CE_ASYMMETRIC_BOUNDS", NA_character_),
+      f_ce_inv  = dplyr::if_else(!is.na(.data$CE_CI_Lower) & !is.na(.data$CE_CI_Upper) & (.data$CE_CI_Lower > .data$CE_CI_Upper), "CE_LOWER_GT_UPPER", NA_character_),
+      f_ce_oob  = dplyr::if_else(!is.na(.data$ce_num) & ((!is.na(.data$CE_CI_Lower) & .data$ce_num < (.data$CE_CI_Lower - 1e-6)) | (!is.na(.data$CE_CI_Upper) & .data$ce_num > (.data$CE_CI_Upper + 1e-6))), "CE_POINT_OUTSIDE_CI", NA_character_),
+      f_ce_disagree = dplyr::if_else(!is.na(orig_ce_num) & !is.na(ext_ce_num) & ce_pt_src != "QA_Override" & abs(orig_ce_num - ext_ce_num) > pmax(1, 0.02 * abs(orig_ce_num)), "CE_MASTER_EXT_DISAGREE", NA_character_),
+      f_ce_tie  = dplyr::if_else(ce_conf == "Ambiguous_Tie", "CE_AMBIGUOUS_TIE", NA_character_),
       
-      # 4. Controlled status vocabulary check
       f_vocab = dplyr::if_else(
         (!is.na(.data$Cost_CI_Lower_Status) & !(.data$Cost_CI_Lower_Status %in% v_cost)) |
           (!is.na(.data$Cost_CI_Upper_Status) & !(.data$Cost_CI_Upper_Status %in% v_cost)) |
@@ -5459,7 +7252,8 @@ make_he_qa_audit_tb <- function(
       QA_Flags = combine_flags_vec(
         .data$f_cost_asym, .data$f_cost_inv, .data$f_cost_oob, .data$f_cost_disagree, .data$f_cost_tie,
         .data$f_out_asym,  .data$f_out_inv,  .data$f_out_oob,  .data$f_out_disagree,  .data$f_out_tie,
-        .data$f_ce_asym,   .data$f_ce_inv,   .data$f_ce_oob,   .data$f_vocab
+        .data$f_ce_asym,   .data$f_ce_inv,   .data$f_ce_oob,   .data$f_ce_disagree,   .data$f_ce_tie,
+        .data$f_vocab
       )
     ) %>%
     dplyr::select(dplyr::any_of(c(
@@ -5471,110 +7265,546 @@ make_he_qa_audit_tb <- function(
       "Master_Orig_Outcome", "Ext_Matched_Outcome", "Incremental_Outcome",
       "Outcome_CI_Lower", "Outcome_CI_Upper", "Outcome_Point_Source",
       "Outcome_Match_Confidence", "Matched_Outcome_Ext_Text",
-      "Cost_Effectiveness_Value", "Cost_Effectiveness_Status",
-      "CE_CI_Lower", "CE_CI_Upper", "Final_Result_Text"
+      "Master_Orig_CE", "Ext_Matched_CE", "Cost_Effectiveness_Value", "Cost_Effectiveness_Status",
+      "CE_CI_Lower", "CE_CI_Upper", "CE_CI_Lower_Status", "CE_CI_Upper_Status",
+      "CE_CI_Source", "CE_Match_Confidence", "Matched_CE_Ext_Text", "Final_Result_Text"
     )))
 }
-make_he_extraction_ontology_ls <- function(
-    cost_priority_chr = c("total_first", "healthcare_first", "any")
+
+make_inflation_audit_ls <- function(
+    he_pipe_ls,
+    ratio_tol_dbl = 0.03,
+    infl_thresh_dbl = 0.015
 ) {
-  cost_priority_chr <- match.arg(cost_priority_chr)
+  m_tb <- he_pipe_ls$master_ci_tb %>%
+    dplyr::mutate(
+      .master_row_id = dplyr::row_number(),
+      Paper_id       = as.character(.data$Paper_id)
+    )
+  
+  ext_cost_tb <- he_pipe_ls$ext_cost_out_tb %>%
+    dplyr::filter(.data$Metric_Type == "Incremental_Cost") %>%
+    dplyr::mutate(
+      Paper_id   = as.character(.data$Paper_id),
+      Ext_Source = "Extended"
+    )
+  
+  ext_ce_tb <- he_pipe_ls$ext_ce_tb %>%
+    dplyr::mutate(Paper_id = as.character(.data$Paper_id))
+  
+  # Compare against native Extended text (not Summary, which mirrors Master)
+  if ("Ext_Source" %in% names(ext_ce_tb)) {
+    ext_ce_native_tb <- dplyr::filter(ext_ce_tb, .data$Ext_Source == "Extended")
+  } else {
+    ext_ce_native_tb <- ext_ce_tb
+  }
+  
+  norm_str <- function(x) {
+    stringr::str_squish(stringr::str_to_lower(dplyr::coalesce(as.character(x), "")))
+  }
+  
+  strip_tag_prefix <- function(x) {
+    stringr::str_squish(stringr::str_remove(dplyr::coalesce(as.character(x), ""), "^\\[[^\\]]+\\]\\s*"))
+  }
+  
+  safe_ratio_dbl <- function(num, den) {
+    if (is.na(num) || is.na(den) || abs(den) < 1e-6) return(NA_real_)
+    num / den
+  }
+  
+  # Match a single Master row to its native Extended counterpart
+  find_native_ext_row <- function(row_df, cand_tb, matched_txt, m_pt) {
+    pid <- row_df$Paper_id[1L]
+    sub_tb <- cand_tb[cand_tb$Paper_id == pid, , drop = FALSE]
+    if (nrow(sub_tb) == 0L) return(NULL)
+    
+    if ("Ext_Analysis_Type" %in% names(sub_tb) &&
+        any(dplyr::coalesce(sub_tb$Ext_Analysis_Type, "Base_Case") == "Base_Case")) {
+      sub_tb <- sub_tb[dplyr::coalesce(sub_tb$Ext_Analysis_Type, "Base_Case") == "Base_Case", , drop = FALSE]
+    }
+    
+    # 1. Exact text match if Matched_*_Ext_Text already points to an Extended line
+    clean_mtxt <- strip_tag_prefix(matched_txt)
+    if (nzchar(clean_mtxt) && !stringr::str_starts(clean_mtxt, "AMBIGUOUS_TIE:")) {
+      exact_hit <- which(stringr::str_squish(as.character(sub_tb$Ext_Metric_Text)) == clean_mtxt)
+      if (length(exact_hit) >= 1L) return(sub_tb[exact_hit[1L], , drop = FALSE])
+    }
+    
+    # 2. Context-compatible fallback (needed when CE matched Summary instead of Extended)
+    m_persp <- norm_str(row_df$Perspective[1L])
+    m_horiz <- norm_str(row_df$Time_Horizon[1L])
+    m_meas  <- norm_str(row_df$Outcome_Measure[1L])
+    
+    if (nzchar(m_persp) && m_persp != "unspecified_multi_perspective") {
+      keep_p <- !nzchar(norm_str(sub_tb$Ext_Perspective)) | norm_str(sub_tb$Ext_Perspective) == m_persp
+      if (any(keep_p)) sub_tb <- sub_tb[keep_p, , drop = FALSE]
+    }
+    if (nzchar(m_horiz)) {
+      keep_h <- !nzchar(norm_str(sub_tb$Ext_Time_Horizon)) | norm_str(sub_tb$Ext_Time_Horizon) == m_horiz
+      if (any(keep_h)) sub_tb <- sub_tb[keep_h, , drop = FALSE]
+    }
+    if (nzchar(m_meas) && "Ext_Outcome_Measure" %in% names(sub_tb)) {
+      keep_m <- !nzchar(norm_str(sub_tb$Ext_Outcome_Measure)) | norm_str(sub_tb$Ext_Outcome_Measure) == m_meas
+      if (any(keep_m)) sub_tb <- sub_tb[keep_m, , drop = FALSE]
+    }
+    
+    if (nrow(sub_tb) == 1L) return(sub_tb[1L, , drop = FALSE])
+    
+    # 3. If multiple native Extended rows remain, pick the one with closest plausible CPI ratio
+    if (!is.na(m_pt) && abs(m_pt) > 1e-6) {
+      ratios <- vapply(sub_tb$Ext_Point_Estimate, function(e) safe_ratio_dbl(m_pt, e), numeric(1L))
+      plaus  <- which(!is.na(ratios) & ratios >= 0.90 & ratios <= 2.20)
+      if (length(plaus) == 1L) return(sub_tb[plaus[1L], , drop = FALSE])
+      if (length(plaus) > 1L) {
+        best <- plaus[which.min(abs(ratios[plaus] - 1.15))]
+        return(sub_tb[best, , drop = FALSE])
+      }
+    }
+    
+    NULL
+  }
+  
+  build_metric_audit_tb <- function(metric_lbl) {
+    is_cost <- identical(metric_lbl, "Cost")
+    cand_tb <- if (is_cost) ext_cost_tb else ext_ce_native_tb
+    
+    rows_ls <- lapply(seq_len(nrow(m_tb)), function(i) {
+      r <- m_tb[i, , drop = FALSE]
+      
+      m_pt    <- suppressWarnings(as.numeric(if (is_cost) r$Master_Orig_Cost[1L] else r$Master_Orig_CE[1L]))
+      m_pt_st <- if (is_cost) NA_character_ else as.character(r$Cost_Effectiveness_Status[1L])
+      m_lo    <- suppressWarnings(as.numeric(if (is_cost) r$Cost_CI_Lower[1L] else r$CE_CI_Lower[1L]))
+      m_hi    <- suppressWarnings(as.numeric(if (is_cost) r$Cost_CI_Upper[1L] else r$CE_CI_Upper[1L]))
+      m_lo_st <- as.character(if (is_cost) r$Cost_CI_Lower_Status[1L] else r$CE_CI_Lower_Status[1L])
+      m_hi_st <- as.character(if (is_cost) r$Cost_CI_Upper_Status[1L] else r$CE_CI_Upper_Status[1L])
+      ci_src  <- as.character(if (is_cost) r$Cost_CI_Source[1L] else r$CE_CI_Source[1L])
+      pt_src  <- as.character(if (is_cost) r$Cost_Point_Source[1L] else r$CE_Point_Source[1L])
+      m_txt   <- as.character(if (is_cost) r$Matched_Cost_Ext_Text[1L] else r$Matched_CE_Ext_Text[1L])
+      
+      # Only audit rows where Master actually supplied a point estimate or qualitative CE status
+      has_master_pt <- !is.na(m_pt) || (!is_cost && dplyr::coalesce(m_pt_st, "") %in% c("Dominant", "Dominated"))
+      if (!has_master_pt) return(NULL)
+      
+      ext_row <- find_native_ext_row(r, cand_tb, m_txt, m_pt)
+      if (is.null(ext_row)) return(NULL)
+      
+      e_pt    <- suppressWarnings(as.numeric(ext_row$Ext_Point_Estimate[1L]))
+      e_lo    <- suppressWarnings(as.numeric(ext_row$Ext_CI_Lower[1L]))
+      e_hi    <- suppressWarnings(as.numeric(ext_row$Ext_CI_Upper[1L]))
+      e_lo_st <- as.character(ext_row$Ext_CI_Lower_Status[1L])
+      e_hi_st <- as.character(ext_row$Ext_CI_Upper_Status[1L])
+      e_txt   <- as.character(ext_row$Ext_Metric_Text[1L])
+      
+      pt_ratio <- safe_ratio_dbl(m_pt, e_pt)
+      
+      # Bound & width ratios
+      both_num_ci <- identical(m_lo_st, "Numeric") && identical(m_hi_st, "Numeric") &&
+        identical(e_lo_st, "Numeric") && identical(e_hi_st, "Numeric") &&
+        !is.na(m_lo) && !is.na(m_hi) && !is.na(e_lo) && !is.na(e_hi)
+      
+      lo_ratio <- if (identical(m_lo_st, "Numeric") && identical(e_lo_st, "Numeric")) {
+        safe_ratio_dbl(m_lo, e_lo)
+      } else {
+        NA_real_
+      }
+      hi_ratio <- if (identical(m_hi_st, "Numeric") && identical(e_hi_st, "Numeric")) {
+        safe_ratio_dbl(m_hi, e_hi)
+      } else {
+        NA_real_
+      }
+      width_ratio <- if (both_num_ci && (e_hi - e_lo) > 1e-9) {
+        (m_hi - m_lo) / (e_hi - e_lo)
+      } else {
+        NA_real_
+      }
+      
+      # Prefer width_ratio (zero-crossing safe); fall back to single numeric bound (e.g. [Dominant, $X])
+      eff_ci_ratio <- dplyr::coalesce(width_ratio, hi_ratio, lo_ratio)
+      
+      # Check internal bound consistency when both bounds have ratios (catches 1-sided edits)
+      bounds_agree <- TRUE
+      if (!is.na(lo_ratio) && !is.na(hi_ratio) && abs(hi_ratio) > 1e-6) {
+        bounds_agree <- (abs(lo_ratio - hi_ratio) / max(abs(lo_ratio), abs(hi_ratio))) <= (2 * ratio_tol_dbl)
+      }
+      
+      ext_curr <- if (exists("get_currency_code", mode = "function")) {
+        get_currency_code(e_txt)
+      } else {
+        NA_character_
+      }
+      
+      pt_adj <- !is.na(pt_ratio) && pt_ratio > 0 && abs(pt_ratio - 1) > infl_thresh_dbl
+      ci_unadj <- !is.na(eff_ci_ratio) && abs(eff_ci_ratio - 1) <= ratio_tol_dbl
+      ci_matches_pt <- !is.na(pt_ratio) && !is.na(eff_ci_ratio) && pt_ratio > 0 &&
+        (abs(eff_ci_ratio - pt_ratio) / pt_ratio) <= ratio_tol_dbl
+      
+      status_lbl <- dplyr::case_when(
+        !is.na(pt_ratio) && pt_ratio < 0 ~ "Sign_Mismatch",
+        dplyr::coalesce(ci_src, "") == "Extended_Backfill" && pt_adj ~ "Backfill_Mismatch_Risk",
+        pt_adj && !is.na(eff_ci_ratio) && ci_matches_pt && bounds_agree ~ "Both_Pt_and_CI_Adjusted",
+        pt_adj && !is.na(eff_ci_ratio) && ci_unadj ~ "Point_Adjusted_CI_Unadjusted",
+        pt_adj && !is.na(eff_ci_ratio) ~ "Adjusted_But_CI_Ratio_Differs",
+        pt_adj && is.na(eff_ci_ratio) ~ "Point_Adjusted_No_Numeric_CI_Pair",
+        !is.na(pt_ratio) && !pt_adj && !is.na(eff_ci_ratio) && ci_unadj ~ "Neither_Adjusted_Same_Scale",
+        !is.na(pt_ratio) && !pt_adj && !is.na(eff_ci_ratio) ~ "Point_Unadjusted_CI_Differs",
+        !is.na(pt_ratio) && !pt_adj && is.na(eff_ci_ratio) ~ "Same_Pt_No_Numeric_CI_Pair",
+        is.na(pt_ratio) && !is.na(eff_ci_ratio) && abs(eff_ci_ratio - 1) > infl_thresh_dbl ~ "Qual_Pt_CI_Adjusted",
+        is.na(pt_ratio) && !is.na(eff_ci_ratio) ~ "Qual_Pt_CI_Unadjusted",
+        TRUE ~ "Qualitative_Only"
+      )
+      
+      tibble::tibble(
+        Paper_id           = r$Paper_id[1L],
+        Metric             = metric_lbl,
+        Perspective        = as.character(r$Perspective[1L]),
+        Time_Horizon       = as.character(r$Time_Horizon[1L]),
+        Outcome_Measure    = as.character(r$Outcome_Measure[1L]),
+        Pt_Source          = pt_src,
+        CI_Source          = ci_src,
+        Master_Pt          = m_pt,
+        Ext_Pt             = e_pt,
+        Pt_Ratio           = round(pt_ratio, 4L),
+        Master_CI_Lo       = m_lo,
+        Master_CI_Hi       = m_hi,
+        Ext_CI_Lo          = e_lo,
+        Ext_CI_Hi          = e_hi,
+        CI_Lo_Ratio        = round(lo_ratio, 4L),
+        CI_Hi_Ratio        = round(hi_ratio, 4L),
+        CI_Width_Ratio     = round(width_ratio, 4L),
+        Effective_CI_Ratio = round(eff_ci_ratio, 4L),
+        Ext_Currency       = ext_curr,
+        Inflation_Status   = status_lbl,
+        Ext_Metric_Text    = e_txt
+      )
+    })
+    
+    dplyr::bind_rows(rows_ls)
+  }
+  
+  detail_tb <- dplyr::bind_rows(
+    build_metric_audit_tb("Cost"),
+    build_metric_audit_tb("CE")
+  )
+  
+  status_counts_tb <- detail_tb %>%
+    dplyr::count(.data$Metric, .data$Inflation_Status, sort = TRUE)
+  
+  paper_summary_tb <- detail_tb %>%
+    dplyr::group_by(.data$Paper_id, .data$Metric) %>%
+    dplyr::summarise(
+      N_Rows              = dplyr::n(),
+      Ext_Currency        = paste(unique(stats::na.omit(.data$Ext_Currency)), collapse = ", "),
+      Median_Pt_Ratio     = round(stats::median(.data$Pt_Ratio, na.rm = TRUE), 4L),
+      Median_CI_Ratio     = round(stats::median(.data$Effective_CI_Ratio, na.rm = TRUE), 4L),
+      N_Both_Adjusted     = sum(.data$Inflation_Status == "Both_Pt_and_CI_Adjusted"),
+      N_Pt_Only_Adjusted  = sum(.data$Inflation_Status == "Point_Adjusted_CI_Unadjusted"),
+      N_Backfill_Risk     = sum(.data$Inflation_Status == "Backfill_Mismatch_Risk"),
+      N_Same_Scale        = sum(.data$Inflation_Status == "Neither_Adjusted_Same_Scale"),
+      Statuses            = paste(unique(.data$Inflation_Status), collapse = "; "),
+      .groups             = "drop"
+    )
   
   list(
-    cost_priority_chr = cost_priority_chr,
-    
-    currency_re_chr = "(?i)(?:AUD\\$|US\\$|NZ\\$|CA\\$|S\\$|HK\\$|A\\$|AUD|USD|GBP|EUR|CAD|NZD|CHF|SEK|DKK|NOK|\\$|£|€|¥)",
-    
-    # Require attached single-letter suffixes (62M) vs optional space for full words (18.2 million)
-    multipliers_tb = tibble::tribble(
-      ~pattern,                                      ~factor,
-      "(?i)\\d(?:\\s*(?:billion|bn)|[b])\\b",         1e9,
-      "(?i)\\d(?:\\s*(?:million|mn)|[m])\\b",         1e6,
-      "(?i)\\d(?:\\s*(?:thousand)|[k])\\b",           1e3
-    ),
-    
-    # Clinical scale names containing numbers so they are never mistaken for point estimates
-    scale_names_re_chr = "(?i)\\b(?:K10|PHQ[- ]?9|GAD[- ]?7|EQ[- ]?5D(?:[- ]?[35]L)?|SF[- ]?(?:6D|12|36)|GHQ[- ]?12)\\b",
-    
-    perspectives_tb = tibble::tribble(
-      ~pattern,                                                                               ~label,
-      "societal",                                                                             "Societal",
-      "payer|third[- ]party|government|(?:department|ministry)\\s+of\\s+health|medicare|nhs|medicaid", "Payer",
-      "(?:mental\\s+)?health[- ]?(?:sector|system|care)|healthcare|clinical|provider",        "Healthcare"
-    ),
-    
-    outcome_measures_tb = tibble::tribble(
-      ~pattern,                ~label,
-      "\\bqalys?\\b",          "QALY",
-      "\\bdalys?\\b",          "DALY",
-      "\\blygs?\\b|\\blife[- ]?years?\\b", "LYG",
-      "\\bmadrs\\b",           "MADRS",
-      "\\bk10\\b",             "K10",
-      "\\bpsp\\b",             "PSP",
-      "\\bphq[- ]?9\\b",       "PHQ9",
-      "\\bgad[- ]?7\\b",       "GAD7",
-      "\\bmde\\b",             "MDE_DAY",
-      "\\brelapses?\\b",       "RELAPSE",
-      "\\bremissions?\\b",     "REMISSION",
-      "\\brecover(?:y|ed)\\b", "RECOVERY"
-    ),
-    
-    headers_ls = list(
-      cost_re_chr    = "^(?:incremental\\s+(?:health\\s*care\\s+)?costs?|net\\s+costs?|cost\\s+savings?)\\b",
-      outcome_re_chr = "^incremental\\s+(?:clinical\\s+)?(?:outcomes?|qalys?|dalys?|effectiveness|effects?|utility|utilities)\\b",
-      ce_excl_re_chr = "(?i)\\b(icer|icur|cost[- ]effectiveness|cost[- ]utility|inmb|nmb|roi|bcr)\\b|(?:per|/)\\s*(qalys?|dalys?|points?|cases?|relapses?|remissions?|life[- ]?years?)\\b",
-      ci_pref_re_chr = "(?i)(?:90%|95%|99%)?(?:\\s+[a-z-]+){0,3}?\\s*(?:cr?i|ui|uncertainty interval|confidence interval)[:\\s]*",
-      hc_util_re_chr = "health\\s*care\\s*utili[sz]ation|healthcare\\s*utili[sz]ation|utili[sz]ation"
-    ),
-    
-    valid_status_ls = list(
-      cost    = c("Numeric", "Cost saving", "Cost increasing"),
-      outcome = c("Numeric", "Superior", "Inferior"),
-      ce      = c("Numeric", "Dominant", "Dominated")
-    )
+    status_counts_tb = status_counts_tb,
+    paper_summary_tb = paper_summary_tb,
+    detail_tb        = detail_tb
   )
 }
-
-
+make_macro_index_tb <- function(
+    start_year_int = 1990L,
+    end_year_int = as.integer(format(Sys.Date(), "%Y")),  
+    cache_path_chr = NULL,
+    refresh_cache_lgl = FALSE,
+    custom_health_overrides_tb = NULL,
+    use_gdp_deflator_for_general_lgl = TRUE
+) {
+  if (!is.null(cache_path_chr) && file.exists(cache_path_chr) && !isTRUE(refresh_cache_lgl)) {
+    message("Loading cached macro_index_tb from: ", cache_path_chr)
+    return(readRDS(cache_path_chr))
+  }
+  
+  if (!requireNamespace("WDI", quietly = TRUE)) {
+    stop("Package 'WDI' is required. Install with install.packages('WDI').")
+  }
+  
+  # 1. World Bank WDI bulk pull: General GDP Deflator, General CPI, and GDP PPP
+  message("Pulling World Bank WDI (GDP Deflator, General CPI, GDP PPP)...")
+  wdi_raw_tb <- WDI::WDI(
+    country   = "all",
+    indicator = c(
+      WB_GDP_Deflator = "NY.GDP.DEFL.ZS",
+      WB_General_CPI  = "FP.CPI.TOTL",
+      WB_General_PPP  = "PA.NUS.PPP"
+    ),
+    start = start_year_int,
+    end   = end_year_int,
+    extra = TRUE
+  ) %>%
+    tibble::as_tibble() %>%
+    dplyr::filter(!is.na(.data$iso3c), nzchar(.data$iso3c), .data$region != "Aggregates") %>%
+    dplyr::mutate(
+      ISO3                 = as.character(.data$iso3c),
+      Country              = as.character(.data$country),
+      Year                 = as.integer(.data$year),
+      General_Price_Index  = if (isTRUE(use_gdp_deflator_for_general_lgl)) {
+        dplyr::coalesce(as.numeric(.data$WB_GDP_Deflator), as.numeric(.data$WB_General_CPI))
+      } else {
+        dplyr::coalesce(as.numeric(.data$WB_General_CPI), as.numeric(.data$WB_GDP_Deflator))
+      },
+      General_Price_Source = dplyr::case_when(
+        isTRUE(use_gdp_deflator_for_general_lgl) & !is.na(.data$WB_GDP_Deflator) ~ "WDI_GDP_Deflator",
+        !is.na(.data$WB_General_CPI) ~ "WDI_General_CPI",
+        !is.na(.data$WB_GDP_Deflator) ~ "WDI_GDP_Deflator",
+        TRUE ~ NA_character_
+      ),
+      General_PPP          = as.numeric(.data$WB_General_PPP),
+      General_PPP_Source   = dplyr::if_else(!is.na(.data$WB_General_PPP), "WDI_GDP_PPP", NA_character_)
+    ) %>%
+    dplyr::select(
+      "ISO3", "Country", "Year",
+      "General_Price_Index", "General_Price_Source",
+      "General_PPP", "General_PPP_Source",
+      "WB_GDP_Deflator", "WB_General_CPI"
+    )
+  
+  # Map ISO3 -> Currency_Code (built-in table for major HEOR countries + countrycode fallback if installed)
+  iso3_curr_map <- c(
+    AUS = "AUD", USA = "USD", GBR = "GBP", CAN = "CAD", NZL = "NZD",
+    AUT = "EUR", BEL = "EUR", CYP = "EUR", DEU = "EUR", ESP = "EUR",
+    EST = "EUR", FIN = "EUR", FRA = "EUR", GRC = "EUR", HRV = "EUR",
+    IRL = "EUR", ITA = "EUR", LTU = "EUR", LUX = "EUR", LVA = "EUR",
+    MLT = "EUR", NLD = "EUR", PRT = "EUR", SVK = "EUR", SVN = "EUR",
+    CHE = "CHF", SWE = "SEK", NOR = "NOK", DNK = "DKK", POL = "PLN",
+    CZE = "CZK", HUN = "HUF", ISL = "ISK", TUR = "TRY", ISR = "ILS",
+    JPN = "JPY", KOR = "KRW", CHN = "CNY", HKG = "HKD", SGP = "SGD",
+    TWN = "TWD", IND = "INR", THA = "THB", MYS = "MYR", IDN = "IDR",
+    PHL = "PHP", VNM = "VND", ZAF = "ZAR", BRA = "BRL", MEX = "MXN",
+    CHL = "CLP", COL = "COP", CRI = "CRC", ARG = "ARS", PER = "PEN"
+  )
+  
+  # 2. OECD SDMX 3.0 bulk pull: Health CPI (COICOP CP06, annual index)
+  oecd_hcpi_url <- sprintf(
+    "https://sdmx.oecd.org/public/rest/data/OECD.SDD.TPS,DSD_PRICES@DF_PRICES_ALL,1.0/.A.N+HICP.CPI.IX.CP06.N._Z?startPeriod=%d&endPeriod=%d&dimensionAtObservation=AllDimensions&format=csvfilewithlabels",
+    start_year_int, end_year_int
+  )
+  
+  oecd_hcpi_tb <- tryCatch({
+    message("Pulling OECD Health CPI (COICOP CP06)...")
+    raw_hcpi <- readr::read_csv(oecd_hcpi_url, show_col_types = FALSE)
+    raw_hcpi %>%
+      dplyr::transmute(
+        ISO3        = as.character(.data$REF_AREA),
+        Year        = suppressWarnings(as.integer(.data$TIME_PERIOD)),
+        Methodology = as.character(.data$METHODOLOGY),
+        Val         = suppressWarnings(as.numeric(.data$OBS_VALUE))
+      ) %>%
+      dplyr::filter(!is.na(.data$Val), !is.na(.data$Year)) %>%
+      dplyr::mutate(.prio = dplyr::if_else(.data$Methodology == "N", 1L, 2L)) %>%
+      dplyr::arrange(.data$ISO3, .data$Year, .data$.prio) %>%
+      dplyr::group_by(.data$ISO3, .data$Year) %>%
+      dplyr::slice(1L) %>%
+      dplyr::ungroup() %>%
+      dplyr::transmute(
+        ISO3                = .data$ISO3,
+        Year                = .data$Year,
+        Health_Price_Index  = .data$Val,
+        Health_Price_Source = paste0("OECD_CP06_", .data$Methodology)
+      )
+  }, error = function(e) {
+    warning("OECD Health CPI download failed (continuing with WDI fallback): ", conditionMessage(e))
+    tibble::tibble(ISO3 = character(), Year = integer(), Health_Price_Index = numeric(), Health_Price_Source = character())
+  })
+  
+  # 3. OECD SDMX 3.0 bulk pull: Health PPP (A0106, national currency per USD, base USA)
+  oecd_hppp_url <- sprintf(
+    "https://sdmx.oecd.org/public/rest/data/OECD.SDD.TPS,DSD_PPP@DF_PPP/.A.PPP.A0106..USA?startPeriod=%d&endPeriod=%d&dimensionAtObservation=AllDimensions&format=csvfilewithlabels",
+    max(2020L, start_year_int), end_year_int
+  )
+  
+  oecd_hppp_tb <- tryCatch({
+    message("Pulling OECD Health PPP (A0106, base USA)...")
+    raw_hppp <- readr::read_csv(oecd_hppp_url, show_col_types = FALSE)
+    raw_hppp %>%
+      dplyr::transmute(
+        ISO3              = as.character(.data$REF_AREA),
+        Year              = suppressWarnings(as.integer(.data$TIME_PERIOD)),
+        Health_PPP        = suppressWarnings(as.numeric(.data$OBS_VALUE)),
+        Health_PPP_Source = "OECD_Health_PPP_A0106"
+      ) %>%
+      dplyr::filter(!is.na(.data$Health_PPP), !is.na(.data$Year)) %>%
+      dplyr::distinct(.data$ISO3, .data$Year, .keep_all = TRUE)
+  }, error = function(e) {
+    warning("OECD Health PPP download failed (continuing with WDI GDP PPP fallback): ", conditionMessage(e))
+    tibble::tibble(ISO3 = character(), Year = integer(), Health_PPP = numeric(), Health_PPP_Source = character())
+  })
+  
+  # 4. Assemble unified macro_index_tb
+  macro_tb <- wdi_raw_tb %>%
+    dplyr::left_join(oecd_hcpi_tb, by = c("ISO3", "Year")) %>%
+    dplyr::left_join(oecd_hppp_tb, by = c("ISO3", "Year")) %>%
+    dplyr::mutate(
+      Currency_Code = unname(iso3_curr_map[.data$ISO3])
+    )
+  
+  if (requireNamespace("countrycode", quietly = TRUE)) {
+    miss_curr <- is.na(macro_tb$Currency_Code)
+    if (any(miss_curr)) {
+      macro_tb$Currency_Code[miss_curr] <- suppressWarnings(
+        countrycode::countrycode(macro_tb$ISO3[miss_curr], origin = "iso3c", destination = "iso4217c")
+      )
+    }
+  }
+  
+  # 5. Apply optional custom jurisdiction overrides (e.g., AIHW Total Health Price Index, UK PSSRU NHSCII)
+  #    Expected columns in custom_health_overrides_tb: ISO3, Year, Health_Price_Index, Health_Price_Source
+  #    (optional: Health_PPP, Health_PPP_Source)
+  if (!is.null(custom_health_overrides_tb) && nrow(custom_health_overrides_tb) > 0L) {
+    ovr_tb <- custom_health_overrides_tb %>%
+      dplyr::mutate(
+        ISO3 = stringr::str_to_upper(stringr::str_squish(as.character(.data$ISO3))),
+        Year = as.integer(.data$Year)
+      ) %>%
+      dplyr::distinct(.data$ISO3, .data$Year, .keep_all = TRUE)
+    
+    macro_tb <- macro_tb %>%
+      dplyr::left_join(
+        ovr_tb %>% dplyr::rename_with(~ paste0(".ovr_", .x), -c("ISO3", "Year")),
+        by = c("ISO3", "Year")
+      )
+    
+    if (".ovr_Health_Price_Index" %in% names(macro_tb)) {
+      has_ovr <- !is.na(macro_tb$.ovr_Health_Price_Index)
+      macro_tb$Health_Price_Index[has_ovr] <- as.numeric(macro_tb$.ovr_Health_Price_Index[has_ovr])
+      if (".ovr_Health_Price_Source" %in% names(macro_tb)) {
+        macro_tb$Health_Price_Source[has_ovr] <- as.character(macro_tb$.ovr_Health_Price_Source[has_ovr])
+      } else {
+        macro_tb$Health_Price_Source[has_ovr] <- "Custom_Health_Override"
+      }
+    }
+    if (".ovr_Health_PPP" %in% names(macro_tb)) {
+      has_ovr_p <- !is.na(macro_tb$.ovr_Health_PPP)
+      macro_tb$Health_PPP[has_ovr_p] <- as.numeric(macro_tb$.ovr_Health_PPP[has_ovr_p])
+      if (".ovr_Health_PPP_Source" %in% names(macro_tb)) {
+        macro_tb$Health_PPP_Source[has_ovr_p] <- as.character(macro_tb$.ovr_Health_PPP_Source[has_ovr_p])
+      } else {
+        macro_tb$Health_PPP_Source[has_ovr_p] <- "Custom_Health_PPP_Override"
+      }
+    }
+    macro_tb <- dplyr::select(macro_tb, -dplyr::starts_with(".ovr_"))
+  }
+  
+  macro_tb <- macro_tb %>%
+    dplyr::select(
+      "ISO3", "Country", "Currency_Code", "Year",
+      "Health_Price_Index", "Health_Price_Source",
+      "General_Price_Index", "General_Price_Source",
+      "Health_PPP", "Health_PPP_Source",
+      "General_PPP", "General_PPP_Source"
+    ) %>%
+    dplyr::arrange(.data$ISO3, .data$Year)
+  
+  if (!is.null(cache_path_chr)) {
+    dir.create(dirname(cache_path_chr), recursive = TRUE, showWarnings = FALSE)
+    saveRDS(macro_tb, cache_path_chr)
+    message("Saved macro_index_tb snapshot to: ", cache_path_chr)
+  }
+  
+  macro_tb
+}
 make_match_to_ext_bounds <- function(
     m_tb,
     ext_sub_tb,
     is_outcome_lgl = FALSE,
     cost_priority_chr = c("total_first", "healthcare_first", "any"),
-    tie_policy_chr = c("flag_and_leave_na", "flag_and_take_first")
+    tie_policy_chr = c("flag_and_leave_na", "flag_and_take_first"),
+    metric_role_chr = NULL,
+    ontology_ls = NULL
 ) {
   cost_priority_chr <- match.arg(cost_priority_chr)
   tie_policy_chr    <- match.arg(tie_policy_chr)
   
+  if (is.null(metric_role_chr)) {
+    metric_role_chr <- if (isTRUE(is_outcome_lgl)) "outcome" else "cost"
+  } else {
+    metric_role_chr <- match.arg(metric_role_chr, c("cost", "outcome", "ce"))
+  }
+  
+  if (!".master_row_id" %in% names(m_tb)) {
+    m_tb$.master_row_id <- seq_len(nrow(m_tb))
+  }
+  
   empty_match_tb <- tibble::tibble(
-    .master_row_id = m_tb$.master_row_id,
+    .master_row_id             = m_tb$.master_row_id,
     Matched_Ext_Point_Estimate = NA_real_,
-    Matched_CI_Lower = NA_real_,
-    Matched_CI_Upper = NA_real_,
-    Matched_CI_Lower_Status = NA_character_,
-    Matched_CI_Upper_Status = NA_character_,
-    Matched_Ext_Intervention = NA_character_,
-    Matched_Ext_Line = NA_character_,
-    Match_Score = NA_integer_,
-    Match_Confidence = "Unmatched"
+    Matched_Ext_Point_Status   = NA_character_,
+    Matched_CI_Lower           = NA_real_,
+    Matched_CI_Upper           = NA_real_,
+    Matched_CI_Lower_Status    = NA_character_,
+    Matched_CI_Upper_Status    = NA_character_,
+    Matched_Ext_Intervention   = NA_character_,
+    Matched_Ext_Source         = NA_character_,
+    Matched_Ext_Currency       = NA_character_,
+    Matched_Ext_Line           = NA_character_,
+    Match_Score                = NA_integer_,
+    Match_Confidence           = "Unmatched"
   )
   
-  ext_valid_tb <- ext_sub_tb %>%
+  if (is.null(ext_sub_tb) || nrow(ext_sub_tb) == 0L || nrow(m_tb) == 0L) {
+    return(empty_match_tb)
+  }
+  
+  # 1. Defensive schema guards on ext_sub_tb (prevents case_when() missing-column errors)
+  ext_work_tb <- tibble::as_tibble(ext_sub_tb)
+  ext_num_cols <- c("Ext_Point_Estimate", "Ext_CI_Lower", "Ext_CI_Upper")
+  ext_chr_cols <- c(
+    "Ext_Metric_Text", "Ext_Perspective", "Ext_Time_Horizon",
+    "Ext_Intervention", "Ext_Comparator", "Ext_Outcome_Measure",
+    "Ext_CI_Lower_Status", "Ext_CI_Upper_Status",
+    "Cost_Subtype", "CE_Subtype", "Ext_Currency"
+  )
+  for (col_nm in ext_num_cols) {
+    if (!col_nm %in% names(ext_work_tb)) ext_work_tb[[col_nm]] <- NA_real_
+  }
+  for (col_nm in ext_chr_cols) {
+    if (!col_nm %in% names(ext_work_tb)) ext_work_tb[[col_nm]] <- NA_character_
+  }
+  if (!"Ext_Point_Status" %in% names(ext_work_tb)) {
+    ext_work_tb$Ext_Point_Status <- dplyr::if_else(
+      !is.na(ext_work_tb$Ext_Point_Estimate), "Numeric", NA_character_
+    )
+  }
+  if (!"Ext_Analysis_Type" %in% names(ext_work_tb)) {
+    ext_work_tb$Ext_Analysis_Type <- "Base_Case"
+  }
+  if (!"Ext_Source" %in% names(ext_work_tb)) {
+    ext_work_tb$Ext_Source <- "Extended"
+  }
+  
+  ext_valid_tb <- ext_work_tb %>%
+    dplyr::mutate(
+      Paper_id           = as.character(.data$Paper_id),
+      Ext_Point_Estimate = suppressWarnings(as.numeric(.data$Ext_Point_Estimate)),
+      Ext_CI_Lower       = suppressWarnings(as.numeric(.data$Ext_CI_Lower)),
+      Ext_CI_Upper       = suppressWarnings(as.numeric(.data$Ext_CI_Upper))
+    ) %>%
     dplyr::filter(
       !is.na(.data$Ext_Point_Estimate) |
+        !is.na(.data$Ext_Point_Status) |
         !is.na(.data$Ext_CI_Lower_Status) |
         !is.na(.data$Ext_CI_Upper_Status)
     )
   
   if (nrow(ext_valid_tb) == 0L) return(empty_match_tb)
   
-  if (!"Ext_Analysis_Type" %in% names(ext_valid_tb)) {
-    ext_valid_tb$Ext_Analysis_Type <- "Base_Case"
+  # Populate Ext_Currency from Ext_Metric_Text when not pre-computed upstream
+  if (all(is.na(ext_valid_tb$Ext_Currency)) && exists("get_currency_code", mode = "function")) {
+    ext_valid_tb$Ext_Currency <- get_currency_code(ext_valid_tb$Ext_Metric_Text)
   }
   
   ext_counts_tb <- ext_valid_tb %>%
     dplyr::count(.data$Paper_id, name = ".ext_n")
   
+  # 2. Defensive schema guards on m_tb
   req_cols_chr <- c(
     "Perspective", "Time_Horizon",
     "Final_Intervention", "Final_Comparator",
@@ -5585,6 +7815,7 @@ make_match_to_ext_bounds <- function(
   )
   
   m_keys_tb <- m_tb %>%
+    dplyr::mutate(Paper_id = as.character(.data$Paper_id)) %>%
     dplyr::select(".master_row_id", "Paper_id", dplyr::any_of(req_cols_chr))
   
   for (col_nm in req_cols_chr) {
@@ -5593,26 +7824,77 @@ make_match_to_ext_bounds <- function(
   
   m_keys_tb <- m_keys_tb %>%
     dplyr::mutate(
-      target_pt_num = if (is_outcome_lgl) {
+      target_pt_num = if (metric_role_chr == "outcome") {
         suppressWarnings(as.numeric(.data$Incremental_Outcome))
+      } else if (metric_role_chr == "ce") {
+        suppressWarnings(as.numeric(.data$Cost_Effectiveness_Value))
       } else {
         suppressWarnings(as.numeric(.data$Incremental_Cost))
       }
     )
   
-  if (is_outcome_lgl) {
+  if (metric_role_chr == "outcome") {
     m_keys_tb <- m_keys_tb %>%
       dplyr::filter(!is.na(.data$Outcome_Measure) | !is.na(.data$target_pt_num))
   }
   
   if (nrow(m_keys_tb) == 0L) return(empty_match_tb)
   
+  # 3. Externalizable ontology settings (stopwords & CE subtype regexes)
+  stop_w_chr <- if (!is.null(ontology_ls) && !is.null(ontology_ls$matcher_stopwords_chr)) {
+    ontology_ls$matcher_stopwords_chr
+  } else {
+    c(
+      "group", "arm", "intervention", "comparator", "vs", "versus",
+      "the", "and", "with", "for", "to", "a", "an", "of", "in", "tools"
+    )
+  }
+  
+  inmb_re_chr <- if (!is.null(ontology_ls) && !is.null(ontology_ls$ce_subtype_patterns_ls$INMB)) {
+    ontology_ls$ce_subtype_patterns_ls$INMB
+  } else {
+    "\\b(?:i?nmb|i?nhb)\\b|net\\s+(?:monetary|health)\\s+benefit"
+  }
+  
+  roi_re_chr <- if (!is.null(ontology_ls) && !is.null(ontology_ls$ce_subtype_patterns_ls$ROI)) {
+    ontology_ls$ce_subtype_patterns_ls$ROI
+  } else {
+    "\\b(?:roi|bcr)\\b|return\\s+on\\s+investment|benefit[-\\s]cost\\s+ratio"
+  }
+  
+  # 4. Internal normalization & safe string helpers
   clean_na_low <- function(x_chr) {
-    dplyr::na_if(stringr::str_squish(stringr::str_to_lower(dplyr::coalesce(x_chr, ""))), "")
+    dplyr::na_if(stringr::str_squish(stringr::str_to_lower(dplyr::coalesce(as.character(x_chr), ""))), "")
+  }
+  
+  norm_horiz_vec <- function(x_chr) {
+    h <- clean_na_low(x_chr) %>%
+      stringr::str_replace_all("(\\d)\\s*[- ]?\\s*(?:years?|yrs?)\\b", "\\1-year") %>%
+      stringr::str_replace_all("(\\d)\\s*[- ]?\\s*(?:months?|mths?|mos?)\\b", "\\1-month") %>%
+      stringr::str_replace_all("(\\d)\\s*[- ]?\\s*(?:weeks?|wks?)\\b", "\\1-week") %>%
+      stringr::str_replace_all("\\s+", "-")
+    dplyr::case_when(
+      h == "12-month" ~ "1-year",
+      h == "24-month" ~ "2-year",
+      h == "36-month" ~ "3-year",
+      h == "60-month" ~ "5-year",
+      TRUE ~ h
+    )
+  }
+  
+  safe_fixed_detect <- function(txt_chr, pat_chr) {
+    out_lgl <- rep(FALSE, length(txt_chr))
+    ok_lgl  <- !is.na(txt_chr) & !is.na(pat_chr) & nzchar(txt_chr) & nzchar(pat_chr)
+    if (any(ok_lgl)) {
+      out_lgl[ok_lgl] <- stringr::str_detect(
+        txt_chr[ok_lgl],
+        stringr::fixed(pat_chr[ok_lgl])
+      )
+    }
+    out_lgl
   }
   
   calc_token_sim_vec <- function(a_chr, b_chr) {
-    stop_w_chr <- c("group", "arm", "intervention", "comparator", "vs", "versus", "the", "and", "with", "for", "to", "a", "an", "of", "in", "tools")
     purrr::map2_dbl(a_chr, b_chr, function(x, y) {
       if (is.na(x) || is.na(y)) return(0)
       tx <- setdiff(unlist(stringr::str_split(stringr::str_replace_all(x, "[^a-z0-9]+", " "), "\\s+")), c("", stop_w_chr, as.character(1:9)))
@@ -5622,6 +7904,7 @@ make_match_to_ext_bounds <- function(
     })
   }
   
+  # 5. Candidate join, conflict rejection & composite scoring
   scored_tb <- m_keys_tb %>%
     dplyr::inner_join(ext_valid_tb, by = "Paper_id", relationship = "many-to-many") %>%
     dplyr::left_join(ext_counts_tb, by = "Paper_id") %>%
@@ -5633,22 +7916,53 @@ make_match_to_ext_bounds <- function(
       low_ext_int   = clean_na_low(.data$Ext_Intervention),
       low_ext_comp  = clean_na_low(.data$Ext_Comparator),
       low_tgt_int   = clean_na_low(.data$Target_Ext_Intervention),
-      low_m_horiz   = clean_na_low(.data$Time_Horizon),
+      low_m_horiz   = norm_horiz_vec(.data$Time_Horizon),
+      low_ext_horiz = norm_horiz_vec(.data$Ext_Time_Horizon),
       low_m_meas    = clean_na_low(.data$Outcome_Measure),
+      ce_st_low     = clean_na_low(.data$Cost_Effectiveness_Status),
+      ext_pt_st_low = clean_na_low(.data$Ext_Point_Status),
       
+      # Hard conflicts
       persp_conflict = !is.na(.data$Perspective) & !is.na(.data$Ext_Perspective) &
         stringr::str_to_lower(.data$Perspective) != stringr::str_to_lower(.data$Ext_Perspective),
-      horiz_conflict = !is.na(.data$Time_Horizon) & !is.na(.data$Ext_Time_Horizon) &
-        stringr::str_to_lower(.data$Time_Horizon) != stringr::str_to_lower(.data$Ext_Time_Horizon),
-      meas_conflict = is_outcome_lgl &
+      horiz_conflict = !is.na(.data$low_m_horiz) & !is.na(.data$low_ext_horiz) &
+        .data$low_m_horiz != .data$low_ext_horiz,
+      meas_conflict = metric_role_chr %in% c("outcome", "ce") &
         !is.na(.data$Outcome_Measure) & !is.na(.data$Ext_Outcome_Measure) &
         stringr::str_to_upper(.data$Outcome_Measure) != stringr::str_to_upper(.data$Ext_Outcome_Measure),
       
+      m_ce_subtype = dplyr::case_when(
+        stringr::str_detect(stringr::str_to_lower(dplyr::coalesce(.data$Final_Result_Text, "")), inmb_re_chr) ~ "INMB",
+        stringr::str_detect(stringr::str_to_lower(dplyr::coalesce(.data$Final_Result_Text, "")), roi_re_chr)  ~ "ROI",
+        TRUE ~ "ICER"
+      ),
+      ce_sub_conflict = metric_role_chr == "ce" & !is.na(.data$CE_Subtype) & .data$m_ce_subtype != .data$CE_Subtype,
+      
+      ce_pt_conflict = metric_role_chr == "ce" & (
+        (!is.na(.data$target_pt_num) & !is.na(.data$Ext_Point_Estimate) &
+           abs(.data$target_pt_num - .data$Ext_Point_Estimate) > pmax(5, 0.05 * abs(.data$target_pt_num))) |
+          (!is.na(.data$ce_st_low) & !is.na(.data$ext_pt_st_low) &
+             .data$ce_st_low %in% c("dominant", "dominated") &
+             .data$ext_pt_st_low %in% c("dominant", "dominated") &
+             .data$ce_st_low != .data$ext_pt_st_low) |
+          (!is.na(.data$ce_st_low) & .data$ce_st_low %in% c("dominant", "dominated") & !is.na(.data$Ext_Point_Estimate)) |
+          (!is.na(.data$target_pt_num) & !is.na(.data$ext_pt_st_low) & .data$ext_pt_st_low %in% c("dominant", "dominated")) |
+          (!is.na(.data$target_pt_num) & !is.na(.data$Ext_CI_Lower) & !is.na(.data$Ext_CI_Upper) &
+             (.data$target_pt_num < (.data$Ext_CI_Lower - 1e-6) | .data$target_pt_num > (.data$Ext_CI_Upper + 1e-6)))
+      ),
+      
+      # Positive match signals
+      ce_source_bonus = if (metric_role_chr == "ce") {
+        dplyr::if_else(dplyr::coalesce(.data$Ext_Source, "") == "Summary", 3L, 0L)
+      } else {
+        0L
+      },
+      
       persp_match = !is.na(.data$Perspective) & !is.na(.data$Ext_Perspective) &
         stringr::str_to_lower(.data$Perspective) == stringr::str_to_lower(.data$Ext_Perspective),
-      horiz_match = (!is.na(.data$Time_Horizon) & !is.na(.data$Ext_Time_Horizon) &
-                       stringr::str_to_lower(.data$Time_Horizon) == stringr::str_to_lower(.data$Ext_Time_Horizon)) |
-        dplyr::coalesce(stringr::str_detect(.data$low_txt, stringr::fixed(.data$low_m_horiz)), FALSE),
+      horiz_match = (!is.na(.data$low_m_horiz) & !is.na(.data$low_ext_horiz) &
+                       .data$low_m_horiz == .data$low_ext_horiz) |
+        safe_fixed_detect(.data$low_txt, .data$low_m_horiz),
       
       int_sim_direct = calc_token_sim_vec(.data$low_m_int, .data$low_ext_int),
       int_sim_res    = calc_token_sim_vec(.data$res_subj_txt, .data$low_ext_int),
@@ -5657,25 +7971,31 @@ make_match_to_ext_bounds <- function(
       target_int_match = !is.na(.data$low_tgt_int) & !is.na(.data$low_ext_int) &
         .data$low_tgt_int == .data$low_ext_int,
       
-      comp_sim       = calc_token_sim_vec(.data$low_m_comp, .data$low_ext_comp),
-      comp_pts       = as.integer(round(2 * .data$comp_sim)),
+      comp_sim = calc_token_sim_vec(.data$low_m_comp, .data$low_ext_comp),
+      comp_pts = as.integer(round(2 * .data$comp_sim)),
       
-      meas_match = is_outcome_lgl & !is.na(.data$Outcome_Measure) & (
+      meas_match = metric_role_chr %in% c("outcome", "ce") & !is.na(.data$Outcome_Measure) & (
         (!is.na(.data$Ext_Outcome_Measure) &
            stringr::str_to_upper(.data$Outcome_Measure) == stringr::str_to_upper(.data$Ext_Outcome_Measure)) |
-          dplyr::coalesce(stringr::str_detect(.data$low_txt, stringr::fixed(.data$low_m_meas)), FALSE)
+          safe_fixed_detect(.data$low_txt, .data$low_m_meas)
       ),
       
-      pt_close = !is.na(.data$target_pt_num) & !is.na(.data$Ext_Point_Estimate) &
-        (abs(.data$target_pt_num - .data$Ext_Point_Estimate) <=
-           pmax(1e-4, 0.01 * abs(.data$target_pt_num))),
+      pt_close = dplyr::case_when(
+        !is.na(.data$target_pt_num) & !is.na(.data$Ext_Point_Estimate) ~
+          abs(.data$target_pt_num - .data$Ext_Point_Estimate) <=
+          pmax(if (metric_role_chr == "ce") 1 else 1e-4, 0.02 * abs(.data$target_pt_num)),
+        metric_role_chr == "ce" & !is.na(.data$ce_st_low) & !is.na(.data$ext_pt_st_low) &
+          .data$ce_st_low %in% c("dominant", "dominated") ~
+          .data$ce_st_low == .data$ext_pt_st_low,
+        TRUE ~ FALSE
+      ),
       
       subtype_bonus = dplyr::case_when(
-        is_outcome_lgl ~ 0L,
-        cost_priority_chr == "total_first" & dplyr::coalesce(.data$Cost_Subtype, "") == "total" ~ 2L,
-        cost_priority_chr == "total_first" & dplyr::coalesce(.data$Cost_Subtype, "") == "healthcare_utilisation" ~ -2L,
-        cost_priority_chr == "healthcare_first" & dplyr::coalesce(.data$Cost_Subtype, "") == "healthcare_utilisation" ~ 2L,
-        cost_priority_chr == "healthcare_first" & dplyr::coalesce(.data$Cost_Subtype, "") == "total" ~ -2L,
+        metric_role_chr != "cost" ~ 0L,
+        cost_priority_chr == "total_first"      & dplyr::coalesce(.data$Cost_Subtype, "") == "total"                  ~  2L,
+        cost_priority_chr == "total_first"      & dplyr::coalesce(.data$Cost_Subtype, "") == "healthcare_utilisation" ~ -2L,
+        cost_priority_chr == "healthcare_first" & dplyr::coalesce(.data$Cost_Subtype, "") == "healthcare_utilisation" ~  2L,
+        cost_priority_chr == "healthcare_first" & dplyr::coalesce(.data$Cost_Subtype, "") == "total"                  ~ -2L,
         TRUE ~ 0L
       ),
       
@@ -5686,31 +8006,41 @@ make_match_to_ext_bounds <- function(
       ),
       
       ce_val_num = suppressWarnings(as.numeric(.data$Cost_Effectiveness_Value)),
-      ce_st_low  = clean_na_low(.data$Cost_Effectiveness_Status),
       m_cost_num = suppressWarnings(as.numeric(.data$Incremental_Cost)),
       m_out_num  = suppressWarnings(as.numeric(.data$Incremental_Outcome)),
       
+      # Economic quadrant & ICER-ratio consistency bonus (Dominant: dC <= 0, dE > 0; Dominated: dC >= 0, dE <= 0)
       ce_consistent_bonus = dplyr::case_when(
-        is.na(.data$Ext_Point_Estimate) ~ 0L,
-        !is_outcome_lgl & dplyr::coalesce(.data$ce_st_low, "") == "dominant" &
+        metric_role_chr == "cost" & !is.na(.data$Ext_Point_Estimate) &
+          dplyr::coalesce(.data$ce_st_low, "") == "dominant" &
           (is.na(.data$m_out_num) | .data$m_out_num > 0) ~
           dplyr::if_else(.data$Ext_Point_Estimate <= 0, 2L, -2L),
-        !is_outcome_lgl & dplyr::coalesce(.data$ce_st_low, "") == "dominated" &
-          (is.na(.data$m_out_num) | .data$m_out_num > 0) ~
+        metric_role_chr == "cost" & !is.na(.data$Ext_Point_Estimate) &
+          dplyr::coalesce(.data$ce_st_low, "") == "dominated" &
+          (is.na(.data$m_out_num) | .data$m_out_num <= 0) ~
           dplyr::if_else(.data$Ext_Point_Estimate >= 0, 2L, -2L),
-        !is_outcome_lgl & !is.na(.data$ce_val_num) & .data$ce_val_num > 0 &
+        metric_role_chr == "cost" & !is.na(.data$Ext_Point_Estimate) &
+          !is.na(.data$ce_val_num) & .data$ce_val_num > 0 &
           !is.na(.data$m_out_num) & .data$m_out_num != 0 &
           abs((.data$Ext_Point_Estimate / .data$m_out_num) - .data$ce_val_num) <= 0.05 * .data$ce_val_num ~ 2L,
-        is_outcome_lgl & !is.na(.data$ce_val_num) & .data$ce_val_num > 0 &
+        metric_role_chr == "outcome" & !is.na(.data$Ext_Point_Estimate) &
+          !is.na(.data$ce_val_num) & .data$ce_val_num > 0 &
           !is.na(.data$m_cost_num) & .data$Ext_Point_Estimate != 0 &
           abs((.data$m_cost_num / .data$Ext_Point_Estimate) - .data$ce_val_num) <= 0.05 * .data$ce_val_num ~ 2L,
+        metric_role_chr == "ce" & !is.na(.data$Ext_Point_Estimate) &
+          !is.na(.data$m_cost_num) & !is.na(.data$m_out_num) & .data$m_out_num != 0 &
+          abs((.data$m_cost_num / .data$m_out_num) - .data$Ext_Point_Estimate) <= 0.05 * abs(.data$Ext_Point_Estimate) ~ 2L,
         TRUE ~ 0L
       ),
       
-      has_ci_bonus = as.integer(!is.na(.data$Ext_CI_Lower_Status) | !is.na(.data$Ext_CI_Upper_Status)),
+      has_ci_bonus = if (metric_role_chr == "ce") {
+        4L * as.integer(!is.na(.data$Ext_CI_Lower_Status) | !is.na(.data$Ext_CI_Upper_Status))
+      } else {
+        as.integer(!is.na(.data$Ext_CI_Lower_Status) | !is.na(.data$Ext_CI_Upper_Status))
+      },
       
       match_score = dplyr::if_else(
-        .data$persp_conflict | .data$horiz_conflict | .data$meas_conflict,
+        .data$persp_conflict | .data$horiz_conflict | .data$meas_conflict | .data$ce_sub_conflict | .data$ce_pt_conflict,
         -999L,
         6L * as.integer(.data$pt_close) +
           4L * as.integer(.data$persp_match) +
@@ -5723,11 +8053,13 @@ make_match_to_ext_bounds <- function(
           .data$analysis_bonus +
           .data$ce_consistent_bonus +
           .data$has_ci_bonus +
+          .data$ce_source_bonus +
           1L * as.integer(.data$.ext_n == 1L)
       ),
       
       value_sig = paste(
         round(dplyr::coalesce(.data$Ext_Point_Estimate, -999999999), 6),
+        dplyr::coalesce(.data$Ext_Point_Status, "NA"),
         round(dplyr::coalesce(.data$Ext_CI_Lower, -999999999), 6),
         round(dplyr::coalesce(.data$Ext_CI_Upper, -999999999), 6),
         dplyr::coalesce(.data$Ext_CI_Lower_Status, "NA"),
@@ -5751,6 +8083,7 @@ make_match_to_ext_bounds <- function(
   
   if (nrow(scored_tb) == 0L) return(empty_match_tb)
   
+  # 6. Select top candidate per Master row & resolve ties
   top_tb <- scored_tb %>%
     dplyr::group_by(.data$.master_row_id) %>%
     dplyr::filter(.data$match_score == max(.data$match_score)) %>%
@@ -5758,30 +8091,36 @@ make_match_to_ext_bounds <- function(
       n_distinct_top = dplyr::n_distinct(.data$value_sig),
       top_score      = .data$match_score[1L],
       first_pt       = .data$Ext_Point_Estimate[1L],
+      first_pt_st    = .data$Ext_Point_Status[1L],
       first_lo       = .data$Ext_CI_Lower[1L],
       first_hi       = .data$Ext_CI_Upper[1L],
       first_lo_st    = .data$Ext_CI_Lower_Status[1L],
       first_hi_st    = .data$Ext_CI_Upper_Status[1L],
       first_ext_int  = .data$Ext_Intervention[1L],
+      first_ext_src  = .data$Ext_Source[1L],
+      first_ext_curr = .data$Ext_Currency[1L],
       first_line     = .data$formatted_line[1L],
       tied_lines     = paste(unique(.data$formatted_line), collapse = " || "),
-      .groups = "drop"
+      .groups        = "drop"
     ) %>%
     dplyr::mutate(
-      is_tie = .data$n_distinct_top > 1L,
+      is_tie       = .data$n_distinct_top > 1L,
       suppress_tie = .data$is_tie & (tie_policy_chr == "flag_and_leave_na"),
       Match_Confidence = dplyr::case_when(
         .data$is_tie ~ "Ambiguous_Tie",
         .data$top_score >= 10L ~ "High",
-        .data$top_score >= 7L ~ "Moderate",
+        .data$top_score >= 7L  ~ "Moderate",
         TRUE ~ "Low"
       ),
       Matched_Ext_Point_Estimate = dplyr::if_else(.data$suppress_tie, NA_real_, .data$first_pt),
+      Matched_Ext_Point_Status   = dplyr::if_else(.data$suppress_tie, NA_character_, .data$first_pt_st),
       Matched_CI_Lower           = dplyr::if_else(.data$suppress_tie, NA_real_, .data$first_lo),
       Matched_CI_Upper           = dplyr::if_else(.data$suppress_tie, NA_real_, .data$first_hi),
       Matched_CI_Lower_Status    = dplyr::if_else(.data$suppress_tie, NA_character_, .data$first_lo_st),
       Matched_CI_Upper_Status    = dplyr::if_else(.data$suppress_tie, NA_character_, .data$first_hi_st),
       Matched_Ext_Intervention   = dplyr::if_else(.data$suppress_tie, NA_character_, .data$first_ext_int),
+      Matched_Ext_Source         = dplyr::if_else(.data$suppress_tie, NA_character_, .data$first_ext_src),
+      Matched_Ext_Currency       = dplyr::if_else(.data$suppress_tie, NA_character_, .data$first_ext_curr),
       Matched_Ext_Line           = dplyr::if_else(
         .data$is_tie,
         paste0("AMBIGUOUS_TIE: ", .data$tied_lines),
@@ -5792,9 +8131,11 @@ make_match_to_ext_bounds <- function(
     dplyr::select(
       ".master_row_id",
       "Matched_Ext_Point_Estimate",
+      "Matched_Ext_Point_Status",
       "Matched_CI_Lower", "Matched_CI_Upper",
       "Matched_CI_Lower_Status", "Matched_CI_Upper_Status",
       "Matched_Ext_Intervention",
+      "Matched_Ext_Source", "Matched_Ext_Currency",
       "Matched_Ext_Line", "Match_Score", "Match_Confidence"
     )
   
@@ -5806,8 +8147,255 @@ make_match_to_ext_bounds <- function(
     )
 }
 
-
-
+make_paper_conversion_tb <- function(
+    study_meta_tb,
+    macro_index_tb,
+    target_country_chr = "Australia",
+    target_currency_chr = "AUD",
+    target_price_year_int = 2024L,
+    ccemg_order_chr = c("inflate_then_ppp", "ppp_then_inflate"),
+    missing_recent_index_chr = c("extrapolate_cagr", "clamp_latest", "na"),
+    max_extrap_years_int = 3L
+) {
+  ccemg_order_chr          <- match.arg(ccemg_order_chr)
+  missing_recent_index_chr <- match.arg(missing_recent_index_chr)
+  yr1                      <- as.integer(target_price_year_int)
+  
+  norm_key <- function(x) {
+    stringr::str_squish(stringr::str_to_lower(dplyr::coalesce(as.character(x), "")))
+  }
+  
+  std_country <- function(x) {
+    xl <- norm_key(x)
+    dplyr::case_when(
+      xl %in% c("au", "aus", "australia")                                                 ~ "australia",
+      xl %in% c("uk", "u.k.", "gbr", "united kingdom", "england", "scotland", "wales")    ~ "united kingdom",
+      xl %in% c("us", "u.s.", "usa", "u.s.a.", "united states", "united states of america") ~ "united states",
+      xl %in% c("nz", "nzl", "new zealand")                                               ~ "new zealand",
+      xl %in% c("ca", "can", "canada")                                                    ~ "canada",
+      xl %in% c("nl", "nld", "netherlands", "the netherlands")                            ~ "netherlands",
+      xl %in% c("de", "deu", "germany")                                                   ~ "germany",
+      xl %in% c("se", "swe", "sweden")                                                    ~ "sweden",
+      xl %in% c("no", "nor", "norway")                                                    ~ "norway",
+      xl %in% c("dk", "dnk", "denmark")                                                   ~ "denmark",
+      xl %in% c("ch", "che", "switzerland")                                               ~ "switzerland",
+      xl %in% c("jp", "jpn", "japan")                                                     ~ "japan",
+      xl %in% c("sg", "sgp", "singapore")                                                 ~ "singapore",
+      xl %in% c("hk", "hkg", "hong kong")                                                 ~ "hong kong",
+      TRUE ~ xl
+    )
+  }
+  
+  idx_tb <- macro_index_tb %>%
+    dplyr::mutate(
+      .ctry_key           = std_country(.data$Country),
+      .curr_key           = stringr::str_to_upper(stringr::str_squish(as.character(.data$Currency_Code))),
+      Year                = suppressWarnings(as.integer(.data$Year)),
+      Health_Price_Index  = suppressWarnings(as.numeric(.data$Health_Price_Index)),
+      General_Price_Index = suppressWarnings(as.numeric(.data$General_Price_Index)),
+      Health_PPP          = suppressWarnings(as.numeric(.data$Health_PPP)),
+      General_PPP         = suppressWarnings(as.numeric(.data$General_PPP))
+    )
+  
+  tgt_key  <- std_country(target_country_chr)
+  tgt_ctry <- idx_tb %>% dplyr::filter(.data$.ctry_key == tgt_key)
+  if (nrow(tgt_ctry) == 0L) {
+    stop(sprintf("Target country '%s' not found in macro_index_tb.", target_country_chr))
+  }
+  
+  # Pull a country's full time series (matches Country first, else unique non-EUR currency)
+  get_ctry_series <- function(ctry_key, curr_key) {
+    sub <- idx_tb[idx_tb$.ctry_key == ctry_key, , drop = FALSE]
+    if (nrow(sub) >= 1L) return(sub)
+    if (nzchar(curr_key) && curr_key != "EUR") {
+      sub2 <- idx_tb[idx_tb$.curr_key == curr_key, , drop = FALSE]
+      if (dplyr::n_distinct(sub2$.ctry_key) == 1L) return(sub2)
+    }
+    idx_tb[0L, , drop = FALSE]
+  }
+  
+  # Resolve a single year from ONE series column, with optional recent-year lag handling
+  resolve_year_val <- function(ctry_df, col_nm, yr_int, allow_cagr_lgl = TRUE) {
+    if (nrow(ctry_df) == 0L || is.na(yr_int) || !(col_nm %in% names(ctry_df))) {
+      return(list(val = NA_real_, status = "Missing"))
+    }
+    valid <- ctry_df[!is.na(ctry_df[[col_nm]]) & ctry_df[[col_nm]] > 0, c("Year", col_nm), drop = FALSE]
+    if (nrow(valid) == 0L) return(list(val = NA_real_, status = "Missing"))
+    valid <- valid[order(valid$Year), , drop = FALSE]
+    
+    exact <- valid[valid$Year == yr_int, , drop = FALSE]
+    if (nrow(exact) >= 1L) {
+      return(list(val = exact[[col_nm]][1L], status = "Observed"))
+    }
+    
+    # Publication-lag handling only for years strictly AFTER the latest observed year
+    y_max <- max(valid$Year)
+    gap   <- yr_int - y_max
+    if (gap <= 0L || gap > max_extrap_years_int || missing_recent_index_chr == "na") {
+      return(list(val = NA_real_, status = "Missing"))
+    }
+    
+    v_max <- valid[[col_nm]][valid$Year == y_max][1L]
+    if (missing_recent_index_chr == "clamp_latest" || !isTRUE(allow_cagr_lgl) || nrow(valid) < 2L) {
+      return(list(val = v_max, status = sprintf("Clamped_%dyr_From_%d", gap, y_max)))
+    }
+    
+    # Trailing 2-year (or 1-year) CAGR, bounded safely to [-2%, +12%] per year
+    anchor_cands <- valid$Year[valid$Year <= (y_max - 1L) & valid$Year >= (y_max - 2L)]
+    y_prev       <- if (length(anchor_cands) > 0L) min(anchor_cands) else max(valid$Year[valid$Year < y_max])
+    v_prev       <- valid[[col_nm]][valid$Year == y_prev][1L]
+    cagr         <- (v_max / v_prev)^(1 / (y_max - y_prev)) - 1
+    cagr_capped  <- min(max(cagr, -0.02), 0.12)
+    
+    list(
+      val    = v_max * (1 + cagr_capped)^gap,
+      status = sprintf("Projected_%dyr_CAGR_From_%d", gap, y_max)
+    )
+  }
+  
+  # Same-series price ratio (t0 -> t1): both endpoints MUST come from the same index column
+  resolve_pi_ratio <- function(ctry_df, yr_from, yr_to, track_prefix) {
+    if (is.na(yr_from) || is.na(yr_to)) return(list(ratio = NA_real_, fb = NA, status = "Missing"))
+    if (yr_from == yr_to) return(list(ratio = 1, fb = FALSE, status = "Same_Year"))
+    
+    pi_cols <- if (track_prefix == "Health") c("Health_Price_Index", "General_Price_Index") else "General_Price_Index"
+    for (col_nm in pi_cols) {
+      v_from <- resolve_year_val(ctry_df, col_nm, yr_from, allow_cagr_lgl = TRUE)
+      v_to   <- resolve_year_val(ctry_df, col_nm, yr_to,   allow_cagr_lgl = TRUE)
+      if (!is.na(v_from$val) && !is.na(v_to$val)) {
+        st <- if (v_from$status == "Observed" && v_to$status == "Observed") {
+          "Observed"
+        } else {
+          paste(unique(setdiff(c(v_from$status, v_to$status), "Observed")), collapse = "; ")
+        }
+        return(list(
+          ratio  = v_to$val / v_from$val, # > 1 inflates older years; < 1 deflates 2025/2026 to 2024
+          fb     = (track_prefix == "Health" && col_nm == "General_Price_Index"),
+          status = st
+        ))
+      }
+    }
+    list(ratio = NA_real_, fb = NA, status = "Missing")
+  }
+  
+  # Same-series PPP ratio at year yr_ppp: both source and target MUST come from the same PPP column
+  resolve_ppp_ratio <- function(src_df, tgt_df, yr_ppp, same_curr_lgl, track_prefix) {
+    if (isTRUE(same_curr_lgl)) return(list(ratio = 1, fb = FALSE, status = "Same_Currency"))
+    ppp_cols <- if (track_prefix == "Health") c("Health_PPP", "General_PPP") else "General_PPP"
+    for (col_nm in ppp_cols) {
+      s_p <- resolve_year_val(src_df, col_nm, yr_ppp, allow_cagr_lgl = FALSE) # never CAGR-extrapolate PPPs; clamp only
+      t_p <- resolve_year_val(tgt_df, col_nm, yr_ppp, allow_cagr_lgl = FALSE)
+      if (!is.na(s_p$val) && !is.na(t_p$val)) {
+        st <- if (s_p$status == "Observed" && t_p$status == "Observed") {
+          "Observed"
+        } else {
+          paste(unique(setdiff(c(s_p$status, t_p$status), "Observed")), collapse = "; ")
+        }
+        return(list(
+          ratio  = t_p$val / s_p$val,
+          fb     = (track_prefix == "Health" && col_nm == "General_PPP"),
+          status = st
+        ))
+      }
+    }
+    list(ratio = NA_real_, fb = NA, status = "Missing")
+  }
+  
+  compute_track_ls <- function(src_df, tgt_df, yr0, yr1, same_curr_lgl, track_prefix) {
+    # Order 1 (CCEMG preferred): Inflate/Deflate in source country (yr0 -> yr1), then PPP at yr1 (2024)
+    pi1  <- resolve_pi_ratio(src_df, yr0, yr1, track_prefix)
+    ppp1 <- resolve_ppp_ratio(src_df, tgt_df, yr1, same_curr_lgl, track_prefix)
+    can1 <- !is.na(pi1$ratio) && !is.na(ppp1$ratio)
+    
+    # Order 2 fallback: PPP at yr0, then Inflate/Deflate in target country (yr0 -> yr1)
+    ppp2 <- resolve_ppp_ratio(src_df, tgt_df, yr0, same_curr_lgl, track_prefix)
+    pi2  <- resolve_pi_ratio(tgt_df, yr0, yr1, track_prefix)
+    can2 <- !is.na(pi2$ratio) && !is.na(ppp2$ratio)
+    
+    use1 <- (ccemg_order_chr == "inflate_then_ppp" && can1) ||
+      (ccemg_order_chr == "ppp_then_inflate" && !can2 && can1)
+    
+    if (use1) {
+      st_parts <- unique(setdiff(c(pi1$status, ppp1$status), c("Observed", "Same_Year", "Same_Currency")))
+      return(list(
+        cpi      = pi1$ratio,
+        ppp      = ppp1$ratio,
+        comb     = pi1$ratio * ppp1$ratio,
+        method   = "inflate_then_ppp",
+        fallback = isTRUE(pi1$fb) || isTRUE(ppp1$fb),
+        status   = if (length(st_parts) == 0L) "Observed" else paste(st_parts, collapse = "; ")
+      ))
+    }
+    if (can2) {
+      st_parts <- unique(setdiff(c(pi2$status, ppp2$status), c("Observed", "Same_Year", "Same_Currency")))
+      return(list(
+        cpi      = pi2$ratio,
+        ppp      = ppp2$ratio,
+        comb     = pi2$ratio * ppp2$ratio,
+        method   = "ppp_then_inflate",
+        fallback = isTRUE(pi2$fb) || isTRUE(ppp2$fb),
+        status   = if (length(st_parts) == 0L) "Observed" else paste(st_parts, collapse = "; ")
+      ))
+    }
+    list(cpi = NA_real_, ppp = NA_real_, comb = NA_real_, method = NA_character_, fallback = NA, status = "Missing")
+  }
+  
+  meta_tb <- study_meta_tb %>%
+    dplyr::mutate(
+      Paper_id          = as.character(.data$Paper_id),
+      Country           = if ("Country" %in% names(study_meta_tb)) as.character(.data$Country) else NA_character_,
+      Source_Currency   = if ("Source_Currency" %in% names(study_meta_tb)) stringr::str_to_upper(as.character(.data$Source_Currency)) else NA_character_,
+      Source_Price_Year = suppressWarnings(as.integer(.data$Source_Price_Year))
+    ) %>%
+    dplyr::distinct(.data$Paper_id, .keep_all = TRUE)
+  
+  rows_ls <- lapply(seq_len(nrow(meta_tb)), function(i) {
+    pid      <- meta_tb$Paper_id[i]
+    ctry_raw <- meta_tb$Country[i]
+    ctry_key <- std_country(ctry_raw)
+    curr_key <- dplyr::coalesce(meta_tb$Source_Currency[i], "")
+    yr0      <- meta_tb$Source_Price_Year[i]
+    
+    src_df <- get_ctry_series(ctry_key, curr_key)
+    resolved_curr <- dplyr::coalesce(
+      if (nzchar(curr_key)) curr_key else NA_character_,
+      if (nrow(src_df) > 0L) stats::na.omit(src_df$.curr_key)[1L] else NA_character_
+    )
+    same_curr <- !is.na(resolved_curr) && resolved_curr == stringr::str_to_upper(target_currency_chr)
+    
+    hc_ls  <- compute_track_ls(src_df, tgt_ctry, yr0, yr1, same_curr, "Health")
+    gen_ls <- compute_track_ls(src_df, tgt_ctry, yr0, yr1, same_curr, "General")
+    
+    adj_dir <- dplyr::case_when(
+      is.na(yr0) ~ NA_character_,
+      yr0 < yr1  ~ "Inflate",
+      yr0 > yr1  ~ "Deflate",
+      TRUE       ~ "Same_Year"
+    )
+    
+    tibble::tibble(
+      Paper_id                  = pid,
+      Country                   = ctry_raw,
+      Source_Currency           = resolved_curr,
+      Source_Price_Year         = yr0,
+      Target_Currency           = target_currency_chr,
+      Target_Price_Year         = yr1,
+      Adjustment_Direction      = adj_dir,
+      Health_CPI_Factor         = round(hc_ls$cpi, 5L),
+      Health_PPP_Factor         = round(hc_ls$ppp, 5L),
+      Health_Combined_Factor    = round(hc_ls$comb, 5L),
+      Health_Index_Fallback_Lgl = hc_ls$fallback,
+      Health_Index_Status       = hc_ls$status,
+      General_CPI_Factor        = round(gen_ls$cpi, 5L),
+      General_PPP_Factor        = round(gen_ls$ppp, 5L),
+      General_Combined_Factor   = round(gen_ls$comb, 5L),
+      General_Index_Status      = gen_ls$status,
+      CCEMG_Method              = dplyr::coalesce(hc_ls$method, gen_ls$method)
+    )
+  })
+  
+  dplyr::bind_rows(rows_ls)
+}
 make_paper_metadata_tb <- function(
     extended_tb,
     summary_tb
@@ -5842,7 +8430,729 @@ make_paper_metadata_tb <- function(
       by = "Paper_id"
     )
 }
-
+make_ppp_cpi_harmonised_ls <- function(
+    he_pipe_ls,
+    paper_conversion_tb = NULL,
+    target_currency_chr = "AUD",
+    target_price_year_int = 2024L,
+    preserve_reviewer_conversions_lgl = TRUE,
+    adjust_unconverted_costs_lgl = TRUE,
+    adjust_ce_ci_backfill_lgl = TRUE,
+    decompose_societal_lgl = TRUE,
+    allow_empirical_cross_currency_lgl = FALSE,
+    min_cpi_same_curr_dbl = 0.85,
+    max_cpi_same_curr_dbl = 1.80,
+    max_rel_spread_dbl = 0.02,
+    same_scale_tol_dbl = 0.01,
+    soft_audit_tol_dbl = 0.10,
+    implausible_audit_tol_dbl = 0.25
+) {
+  m_tb <- he_pipe_ls$master_ci_tb %>%
+    dplyr::mutate(
+      .master_row_id = dplyr::row_number(),
+      Paper_id       = as.character(.data$Paper_id)
+    )
+  
+  n_rows   <- nrow(m_tb)
+  res_col  <- intersect(c("Final_Result_Text", "Result_Text", "CE_Result_Text"), names(m_tb))[1L]
+  ctry_col <- intersect(c("Country", "Study_Country", "Setting_Country"), names(m_tb))[1L]
+  int_col  <- intersect(c("Final_Intervention", "Intervention"), names(m_tb))[1L]
+  comp_col <- intersect(c("Final_Comparator", "Comparator"), names(m_tb))[1L]
+  
+  res_txt  <- if (!is.na(res_col))  as.character(m_tb[[res_col]])  else rep(NA_character_, n_rows)
+  ctry_vec <- if (!is.na(ctry_col)) as.character(m_tb[[ctry_col]]) else rep(NA_character_, n_rows)
+  
+  norm_str  <- function(x) stringr::str_squish(stringr::str_to_lower(dplyr::coalesce(as.character(x), "")))
+  strip_tag <- function(x) stringr::str_squish(stringr::str_remove(dplyr::coalesce(as.character(x), ""), "^\\[[^\\]]+\\]\\s*"))
+  canon_curr <- function(x) {
+    v <- stringr::str_to_upper(stringr::str_squish(as.character(x)))
+    v <- stringr::str_remove(v, "_BARE_DOLLAR$")
+    dplyr::if_else(is.na(v) | !nzchar(v) | v %in% c("NA", "UNKNOWN", "NR"), NA_character_, v)
+  }
+  is_dimensionless_ce <- function(x) {
+    stringr::str_detect(
+      norm_str(x),
+      "\\b(?:roi|bcr|return\\s+on\\s+investment|benefit[-\\s]?cost\\s+ratio|probability\\s+of\\s+cost)\\b"
+    )
+  }
+  append_flag <- function(existing, new_flag) {
+    if (is.na(existing) || !nzchar(existing)) return(new_flag)
+    parts <- unique(c(unlist(stringr::str_split(existing, ";\\s*")), new_flag))
+    paste(parts[nzchar(parts)], collapse = "; ")
+  }
+  remove_flag <- function(existing, drop_flag) {
+    if (is.na(existing) || !nzchar(existing)) return(NA_character_)
+    parts <- setdiff(unlist(stringr::str_split(existing, ";\\s*")), drop_flag)
+    parts <- parts[nzchar(parts)]
+    if (length(parts) == 0L) NA_character_ else paste(parts, collapse = "; ")
+  }
+  
+  # Estimate relative rounding uncertainty from significant digits (e.g., 0.001 -> 50%, 90 -> 5.6%, 0.87M -> 0.57%)
+  get_rel_round_uncert <- function(x) {
+    if (is.na(x) || x == 0) return(0)
+    ax <- abs(x)
+    s  <- format(signif(ax, 12L), scientific = FALSE, trim = TRUE, drop0trailing = TRUE)
+    if (stringr::str_detect(s, "\\.")) {
+      dec      <- nchar(stringr::str_remove(s, "^[^.]*\\."))
+      half_ulp <- 0.5 * 10^(-dec)
+    } else {
+      tz       <- nchar(stringr::str_extract(s, "0*$"))
+      half_ulp <- if (tz >= 1L && (nchar(s) - tz) <= 2L) 0.5 * 10^tz else 0.5
+    }
+    half_ulp / ax
+  }
+  
+  # Audit a reviewer-implied factor against official Health/General benchmark(s)
+  # Bidirectional: catches accidental deflation of older studies and inflation of 2025/2026 studies
+  audit_reviewer_factor <- function(rev_ratio, f_track, f_alt, same_curr_lgl, extra_tol = 0) {
+    if (is.na(rev_ratio)) {
+      return(list(status = NA_character_, flag = NA_character_, rel_diff = NA_real_, reason = NA_character_))
+    }
+    if (rev_ratio <= 0) {
+      return(list(
+        status = "Implausible_Conversion", flag = "REVIEWER_CONVERSION_IMPLAUSIBLE",
+        rel_diff = NA_real_, reason = sprintf("Sign flip between Master and Extended (ratio = %.3f)", rev_ratio)
+      ))
+    }
+    
+    extra_tol <- dplyr::coalesce(as.numeric(extra_tol), 0)
+    refs      <- stats::na.omit(c(f_track, f_alt))
+    
+    if (length(refs) > 0L) {
+      diffs          <- abs(rev_ratio - refs) / refs
+      min_diff       <- min(diffs)
+      best_ref       <- refs[which.min(diffs)]
+      wrong_dir_infl <- same_curr_lgl && (best_ref > 1.02) && (rev_ratio < 0.99)
+      wrong_dir_defl <- same_curr_lgl && (best_ref < 0.98) && (rev_ratio > 1.01)
+      
+      if (wrong_dir_infl || wrong_dir_defl) {
+        return(list(
+          status = "Implausible_Conversion", flag = "REVIEWER_CONVERSION_IMPLAUSIBLE",
+          rel_diff = round(min_diff, 4L),
+          reason = if (wrong_dir_infl) {
+            sprintf("Deflated (%.3f) despite positive official inflation (%.3f)", rev_ratio, best_ref)
+          } else {
+            sprintf("Inflated (%.3f) despite post-target price year requiring deflation (%.3f)", rev_ratio, best_ref)
+          }
+        ))
+      }
+      if (min_diff > (implausible_audit_tol_dbl + extra_tol)) {
+        return(list(
+          status = "Implausible_Conversion", flag = "REVIEWER_CONVERSION_IMPLAUSIBLE",
+          rel_diff = round(min_diff, 4L),
+          reason = sprintf("Implied %.3f vs nearest official %.3f (%+.1f%%)", rev_ratio, best_ref, 100 * (rev_ratio / best_ref - 1))
+        ))
+      }
+      if (min_diff > (soft_audit_tol_dbl + extra_tol)) {
+        return(list(
+          status = "Minor_Source_Diff", flag = "REVIEWER_CONVERSION_SOURCE_DIFF",
+          rel_diff = round(min_diff, 4L),
+          reason = sprintf("Implied %.3f vs nearest official %.3f (%+.1f%%; likely index/FX source difference)", rev_ratio, best_ref, 100 * (rev_ratio / best_ref - 1))
+        ))
+      }
+      return(list(
+        status = "Aligned_With_Official", flag = NA_character_,
+        rel_diff = round(min_diff, 4L),
+        reason = sprintf("Aligned (implied %.3f vs official %.3f)", rev_ratio, best_ref)
+      ))
+    }
+    
+    if (same_curr_lgl && (rev_ratio < 0.85 || rev_ratio > 2.50)) {
+      return(list(
+        status = "Implausible_Conversion", flag = "REVIEWER_CONVERSION_IMPLAUSIBLE",
+        rel_diff = NA_real_,
+        reason = sprintf("Same-currency implied factor %.3f outside plausible bounds [0.85, 2.50]", rev_ratio)
+      ))
+    }
+    list(status = "No_Official_Benchmark", flag = NA_character_, rel_diff = NA_real_, reason = "No official benchmark available")
+  }
+  
+  # 1. Detect and canonicalise source currency per paper
+  ext_cost_txt_vec <- if ("Matched_Cost_Ext_Text" %in% names(m_tb)) as.character(m_tb$Matched_Cost_Ext_Text) else rep(NA_character_, n_rows)
+  ext_ce_txt_vec   <- if ("Matched_CE_Ext_Text" %in% names(m_tb))   as.character(m_tb$Matched_CE_Ext_Text)   else rep(NA_character_, n_rows)
+  
+  row_src_curr <- canon_curr(dplyr::coalesce(
+    get_canonical_currency_chr(get_currency_code(ext_cost_txt_vec, country_chr = ctry_vec)),
+    get_canonical_currency_chr(get_currency_code(ext_ce_txt_vec, country_chr = ctry_vec))
+  ))
+  
+  paper_curr_tb <- tibble::tibble(Paper_id = m_tb$Paper_id, .curr = row_src_curr) %>%
+    dplyr::group_by(.data$Paper_id) %>%
+    dplyr::summarise(
+      Detected_Source_Currency = {
+        v <- unique(stats::na.omit(.data$.curr))
+        if (length(v) == 0L) target_currency_chr else v[1L]
+      },
+      .groups = "drop"
+    )
+  
+  # 2. Recover reviewer-implied CE ratios (Direct CE + guarded Derived ICER fallback)
+  ext_ce_native_tb <- he_pipe_ls$ext_ce_tb %>%
+    dplyr::mutate(
+      Paper_id  = as.character(.data$Paper_id),
+      .clean_tx = stringr::str_squish(as.character(.data$Ext_Metric_Text))
+    )
+  if ("Ext_Source" %in% names(ext_ce_native_tb)) {
+    ext_ce_native_tb <- dplyr::filter(ext_ce_native_tb, .data$Ext_Source == "Extended")
+  }
+  
+  qa_orig_vec <- if ("QA_Flags" %in% names(m_tb)) as.character(m_tb$QA_Flags) else rep(NA_character_, n_rows)
+  
+  row_ce_emp_ls <- lapply(seq_len(n_rows), function(i) {
+    m_ce <- if ("Master_Orig_CE" %in% names(m_tb)) suppressWarnings(as.numeric(m_tb$Master_Orig_CE[i])) else NA_real_
+    if (is.na(m_ce) || abs(m_ce) < 1e-6) return(NULL)
+    if (is_dimensionless_ce(res_txt[i]) || is_dimensionless_ce(ext_ce_txt_vec[i])) return(NULL)
+    
+    pid   <- m_tb$Paper_id[i]
+    persp <- as.character(m_tb$Perspective[i])
+    
+    # A. Direct native Extended CE match
+    e_ce <- NA_real_
+    m_ce_clean <- strip_tag(ext_ce_txt_vec[i])
+    sub_ce <- ext_ce_native_tb[ext_ce_native_tb$Paper_id == pid, , drop = FALSE]
+    if (nrow(sub_ce) > 0L) {
+      if (nzchar(m_ce_clean) && !stringr::str_starts(m_ce_clean, "AMBIGUOUS_TIE:")) {
+        hit <- sub_ce[sub_ce$.clean_tx == m_ce_clean, , drop = FALSE]
+        if (nrow(hit) >= 1L) e_ce <- suppressWarnings(as.numeric(hit$Ext_Point_Estimate[1L]))
+      }
+      if (is.na(e_ce)) {
+        mp <- norm_str(persp)
+        mh <- norm_str(m_tb$Time_Horizon[i])
+        mm <- norm_str(m_tb$Outcome_Measure[i])
+        cand <- sub_ce
+        if (nzchar(mp) && mp != "unspecified_multi_perspective") {
+          kp <- !nzchar(norm_str(cand$Ext_Perspective)) | norm_str(cand$Ext_Perspective) == mp
+          if (any(kp)) cand <- cand[kp, , drop = FALSE]
+        }
+        if (nzchar(mh)) {
+          kh <- !nzchar(norm_str(cand$Ext_Time_Horizon)) | norm_str(cand$Ext_Time_Horizon) == mh
+          if (any(kh)) cand <- cand[kh, , drop = FALSE]
+        }
+        if (nzchar(mm) && "Ext_Outcome_Measure" %in% names(cand)) {
+          km <- !nzchar(norm_str(cand$Ext_Outcome_Measure)) | norm_str(cand$Ext_Outcome_Measure) == mm
+          if (any(km)) cand <- cand[km, , drop = FALSE]
+        }
+        if (nrow(cand) == 1L) e_ce <- suppressWarnings(as.numeric(cand$Ext_Point_Estimate[1L]))
+      }
+    }
+    
+    if (!is.na(e_ce) && abs(e_ce) > 1e-6) {
+      return(tibble::tibble(
+        .master_row_id = i, Paper_id = pid, Perspective = persp,
+        Method = "Direct_CE_Ratio", Emp_Ratio = m_ce / e_ce, Extra_Tol = 0
+      ))
+    }
+    
+    # B. Derived ICER fallback: skip if row has upstream Cost/Outcome disagreement or ambiguous outcome tie
+    row_qa_i <- dplyr::coalesce(qa_orig_vec[i], "")
+    if (stringr::str_detect(row_qa_i, "COST_MASTER_EXT_DISAGREE|OUTCOME_MASTER_EXT_DISAGREE|COST_POINT_OUTSIDE_CI|OUTCOME_AMBIGUOUS_TIE")) {
+      return(NULL)
+    }
+    
+    e_cost <- if ("Ext_Matched_Cost" %in% names(m_tb)) suppressWarnings(as.numeric(m_tb$Ext_Matched_Cost[i])) else NA_real_
+    e_out  <- dplyr::coalesce(
+      if ("Ext_Matched_Outcome" %in% names(m_tb)) suppressWarnings(as.numeric(m_tb$Ext_Matched_Outcome[i])) else NA_real_,
+      suppressWarnings(as.numeric(m_tb$Incremental_Outcome[i]))
+    )
+    if (!is.na(e_cost) && abs(e_cost) > 1e-6 && !is.na(e_out) && abs(e_out) > 1e-9) {
+      r_der <- (m_ce * e_out) / e_cost
+      if (!is.na(r_der)) {
+        # Always retain sign flips (catches Dominant vs positive ICER errors like Paper 431)
+        if (r_der <= 0) {
+          return(tibble::tibble(
+            .master_row_id = i, Paper_id = pid, Perspective = persp,
+            Method = "Derived_ICER_Ratio", Emp_Ratio = r_der, Extra_Tol = 0
+          ))
+        }
+        # For positive magnitude checks, skip unstable near-zero QALY/DALY denominators or >10% rounding uncertainty
+        out_meas   <- norm_str(m_tb$Outcome_Measure[i])
+        is_qaly_dy <- stringr::str_detect(out_meas, "\\b(?:qaly|daly|lyg|ly)\\b")
+        rnd_uncert <- get_rel_round_uncert(e_out) + get_rel_round_uncert(e_cost)
+        if ((is_qaly_dy && abs(e_out) < 0.02) || rnd_uncert > 0.10) return(NULL)
+        
+        return(tibble::tibble(
+          .master_row_id = i, Paper_id = pid, Perspective = persp,
+          Method = "Derived_ICER_Ratio", Emp_Ratio = r_der, Extra_Tol = rnd_uncert
+        ))
+      }
+    }
+    NULL
+  })
+  
+  emp_detail_tb <- dplyr::bind_rows(row_ce_emp_ls)
+  if (nrow(emp_detail_tb) == 0L) {
+    emp_detail_tb <- tibble::tibble(
+      .master_row_id = integer(), Paper_id = character(), Perspective = character(),
+      Method = character(), Emp_Ratio = numeric(), Extra_Tol = numeric()
+    )
+  }
+  
+  row_ce_emp_map <- stats::setNames(emp_detail_tb$Emp_Ratio, as.character(emp_detail_tb$.master_row_id))
+  row_ce_mth_map <- stats::setNames(emp_detail_tb$Method,    as.character(emp_detail_tb$.master_row_id))
+  row_ce_tol_map <- stats::setNames(emp_detail_tb$Extra_Tol, as.character(emp_detail_tb$.master_row_id))
+  
+  emp_paper_tb <- emp_detail_tb %>%
+    dplyr::left_join(paper_curr_tb, by = "Paper_id") %>%
+    dplyr::mutate(.same_curr = .data$Detected_Source_Currency == target_currency_chr) %>%
+    dplyr::filter(
+      .data$Emp_Ratio > 0,
+      (.data$.same_curr &
+         abs(.data$Emp_Ratio - 1) > same_scale_tol_dbl &
+         .data$Emp_Ratio >= min_cpi_same_curr_dbl &
+         .data$Emp_Ratio <= max_cpi_same_curr_dbl) |
+        (!.data$.same_curr)
+    ) %>%
+    dplyr::group_by(.data$Paper_id) %>%
+    dplyr::summarise(
+      N_Emp_Pairs     = dplyr::n(),
+      Emp_Methods     = paste(unique(.data$Method), collapse = "; "),
+      Emp_Factor      = stats::median(.data$Emp_Ratio, na.rm = TRUE),
+      Emp_Rel_Spread  = (max(.data$Emp_Ratio, na.rm = TRUE) / min(.data$Emp_Ratio, na.rm = TRUE)) - 1,
+      Emp_Same_Curr   = all(.data$.same_curr),
+      Emp_Factor_Safe = (.data$Emp_Rel_Spread <= max_rel_spread_dbl) &
+        (.data$Emp_Same_Curr | .data$N_Emp_Pairs >= 2L | any(.data$Method == "Direct_CE_Ratio")),
+      .groups         = "drop"
+    )
+  
+  # 3. Normalise Tier 1 official dual-track paper_conversion_tb
+  if (!is.null(paper_conversion_tb) && "Paper_id" %in% names(paper_conversion_tb)) {
+    has_hc_col  <- "Health_Combined_Factor" %in% names(paper_conversion_tb)
+    has_gen_col <- "General_Combined_Factor" %in% names(paper_conversion_tb)
+    has_leg_col <- "Combined_Factor" %in% names(paper_conversion_tb)
+    
+    off_tb <- paper_conversion_tb %>%
+      dplyr::mutate(
+        Paper_id           = as.character(.data$Paper_id),
+        Off_Source_Curr    = if ("Source_Currency" %in% names(paper_conversion_tb)) canon_curr(.data$Source_Currency) else NA_character_,
+        Off_Price_Year     = if ("Source_Price_Year" %in% names(paper_conversion_tb)) suppressWarnings(as.integer(.data$Source_Price_Year)) else NA_integer_,
+        Off_Health_Factor  = if (has_hc_col) suppressWarnings(as.numeric(.data$Health_Combined_Factor)) else if (has_leg_col) suppressWarnings(as.numeric(.data$Combined_Factor)) else NA_real_,
+        Off_General_Factor = if (has_gen_col) suppressWarnings(as.numeric(.data$General_Combined_Factor)) else if (has_leg_col) suppressWarnings(as.numeric(.data$Combined_Factor)) else NA_real_
+      ) %>%
+      dplyr::select("Paper_id", "Off_Source_Curr", "Off_Price_Year", "Off_Health_Factor", "Off_General_Factor") %>%
+      dplyr::distinct(.data$Paper_id, .keep_all = TRUE)
+  } else {
+    off_tb <- tibble::tibble(
+      Paper_id = character(), Off_Source_Curr = character(), Off_Price_Year = integer(),
+      Off_Health_Factor = numeric(), Off_General_Factor = numeric()
+    )
+  }
+  
+  paper_factors_tb <- tibble::tibble(Paper_id = unique(m_tb$Paper_id)) %>%
+    dplyr::left_join(paper_curr_tb, by = "Paper_id") %>%
+    dplyr::left_join(off_tb, by = "Paper_id") %>%
+    dplyr::left_join(emp_paper_tb, by = "Paper_id") %>%
+    dplyr::mutate(
+      Source_Currency = canon_curr(dplyr::coalesce(.data$Off_Source_Curr, .data$Detected_Source_Currency)),
+      Target_Currency = target_currency_chr,
+      Conversion_Type = dplyr::if_else(.data$Source_Currency != target_currency_chr, "PPP_and_CPI", "CPI_Only"),
+      Has_Official    = !is.na(.data$Off_Health_Factor) | !is.na(.data$Off_General_Factor),
+      Conversion_Factor_Source = dplyr::case_when(
+        .data$Has_Official ~ "Official_PPP_CPI",
+        .data$Conversion_Type == "PPP_and_CPI" & !allow_empirical_cross_currency_lgl ~ "Pending_Official_PPP_CPI",
+        .data$Conversion_Type == "PPP_and_CPI" & dplyr::coalesce(.data$Emp_Factor_Safe, FALSE) ~ "Empirical_Cross_Currency_CE_Ratio",
+        .data$Conversion_Type == "CPI_Only" & dplyr::coalesce(.data$Emp_Factor_Safe, FALSE) ~ "Empirical_Paper_CE_Ratio",
+        !is.na(.data$Emp_Factor) & !dplyr::coalesce(.data$Emp_Factor_Safe, FALSE) ~ "Inconsistent_Skipped",
+        TRUE ~ "None"
+      ),
+      Safe_Health_Factor = dplyr::case_when(
+        .data$Conversion_Factor_Source == "Official_PPP_CPI" ~ dplyr::coalesce(.data$Off_Health_Factor, .data$Off_General_Factor),
+        .data$Conversion_Factor_Source %in% c("Empirical_Paper_CE_Ratio", "Empirical_Cross_Currency_CE_Ratio") ~ .data$Emp_Factor,
+        TRUE ~ NA_real_
+      ),
+      Safe_General_Factor = dplyr::case_when(
+        .data$Conversion_Factor_Source == "Official_PPP_CPI" ~ dplyr::coalesce(.data$Off_General_Factor, .data$Off_Health_Factor),
+        .data$Conversion_Factor_Source %in% c("Empirical_Paper_CE_Ratio", "Empirical_Cross_Currency_CE_Ratio") ~ .data$Emp_Factor,
+        TRUE ~ NA_real_
+      )
+    )
+  
+  hc_fac_map   <- stats::setNames(paper_factors_tb$Safe_Health_Factor, paper_factors_tb$Paper_id)
+  gen_fac_map  <- stats::setNames(paper_factors_tb$Safe_General_Factor, paper_factors_tb$Paper_id)
+  off_hc_map   <- stats::setNames(paper_factors_tb$Off_Health_Factor, paper_factors_tb$Paper_id)
+  off_gen_map  <- stats::setNames(paper_factors_tb$Off_General_Factor, paper_factors_tb$Paper_id)
+  emp_fac_map  <- stats::setNames(paper_factors_tb$Emp_Factor, paper_factors_tb$Paper_id)
+  emp_safe_map <- stats::setNames(dplyr::coalesce(paper_factors_tb$Emp_Factor_Safe, FALSE), paper_factors_tb$Paper_id)
+  src_map      <- stats::setNames(paper_factors_tb$Conversion_Factor_Source, paper_factors_tb$Paper_id)
+  type_map     <- stats::setNames(paper_factors_tb$Conversion_Type, paper_factors_tb$Paper_id)
+  curr_map     <- stats::setNames(paper_factors_tb$Source_Currency, paper_factors_tb$Paper_id)
+  
+  ext_cost_lookup_tb <- he_pipe_ls$ext_cost_out_tb %>%
+    dplyr::filter(.data$Metric_Type == "Incremental_Cost") %>%
+    dplyr::mutate(
+      Paper_id  = as.character(.data$Paper_id),
+      .clean_tx = stringr::str_squish(as.character(.data$Ext_Metric_Text))
+    )
+  
+  tuple_key_vec <- paste(
+    m_tb$Paper_id,
+    if (!is.na(int_col)) norm_str(m_tb[[int_col]]) else "",
+    if (!is.na(comp_col)) norm_str(m_tb[[comp_col]]) else "",
+    norm_str(m_tb$Time_Horizon),
+    norm_str(m_tb$Outcome_Measure),
+    sep = "||"
+  )
+  
+  native_cost_vec <- vapply(seq_len(n_rows), function(i) {
+    ec <- if ("Ext_Matched_Cost" %in% names(m_tb)) suppressWarnings(as.numeric(m_tb$Ext_Matched_Cost[i])) else NA_real_
+    mc <- suppressWarnings(as.numeric(m_tb$Incremental_Cost[i]))
+    if (!is.na(ec)) return(ec)
+    if (!is.na(mc)) return(mc)
+    NA_real_
+  }, numeric(1L))
+  
+  # 4. Snapshot pre-conversion columns BEFORE mutating
+  m_tb <- m_tb %>%
+    dplyr::mutate(
+      Source_Currency                   = unname(curr_map[.data$Paper_id]),
+      Target_Currency                   = target_currency_chr,
+      Target_Price_Year                 = as.integer(target_price_year_int),
+      Conversion_Type                   = unname(type_map[.data$Paper_id]),
+      Conversion_Index_Track            = NA_character_,
+      Conversion_Factor_Applied         = NA_real_,
+      Conversion_Factor_Source          = unname(src_map[.data$Paper_id]),
+      Reviewer_Conversion_Status        = NA_character_,
+      Societal_Decomposition_Method     = NA_character_,
+      Societal_Subtracted_Perspective   = NA_character_,
+      Societal_HC_Component_Pre_Conv    = NA_real_,
+      Societal_NonHC_Component_Pre_Conv = NA_real_,
+      Cost_Pre_Conversion               = suppressWarnings(as.numeric(.data$Incremental_Cost)),
+      Cost_CI_Lower_Pre_Conversion      = suppressWarnings(as.numeric(.data$Cost_CI_Lower)),
+      Cost_CI_Upper_Pre_Conversion      = suppressWarnings(as.numeric(.data$Cost_CI_Upper)),
+      CE_Pre_Conversion                 = suppressWarnings(as.numeric(.data$Cost_Effectiveness_Value)),
+      CE_CI_Lower_Pre_Conversion        = suppressWarnings(as.numeric(.data$CE_CI_Lower)),
+      CE_CI_Upper_Pre_Conversion        = suppressWarnings(as.numeric(.data$CE_CI_Upper)),
+      Cost_Harmonised_Lgl               = FALSE,
+      CE_CI_Harmonised_Lgl              = FALSE,
+      Harmonisation_Flag                = NA_character_
+    )
+  
+  qa_vec     <- qa_orig_vec
+  skipped_ls <- list()
+  audit_ls   <- list()
+  
+  # 5. Row-by-row: Audit reviewer conversions (preserve!) + Harmonise unconverted rows
+  for (i in seq_len(n_rows)) {
+    pid      <- m_tb$Paper_id[i]
+    f_hc     <- unname(hc_fac_map[pid])
+    f_gen    <- unname(gen_fac_map[pid])
+    off_hc   <- unname(off_hc_map[pid])
+    off_gen  <- unname(off_gen_map[pid])
+    fac_src  <- unname(src_map[pid])
+    conv_typ <- unname(type_map[pid])
+    src_curr <- unname(curr_map[pid])
+    same_cur <- !is.na(src_curr) && (src_curr == target_currency_chr)
+    persp    <- dplyr::coalesce(as.character(m_tb$Perspective[i]), "")
+    row_qa   <- dplyr::coalesce(qa_vec[i], "")
+    row_flgs <- character()
+    
+    is_hc_persp  <- persp %in% c("Healthcare", "Payer")
+    is_soc_persp <- persp == "Societal"
+    row_fac      <- if (is_hc_persp) f_hc else f_gen
+    row_off_trk  <- if (is_hc_persp) off_hc else off_gen
+    row_off_alt  <- if (is_hc_persp) off_gen else off_hc
+    row_track    <- if (is_hc_persp) "Health_PPP_CPI" else "General_GDP_CPI"
+    
+    # --- A. Audit reviewer-converted CE point estimate (NEVER overwritten) ---
+    row_ce_ratio <- unname(row_ce_emp_map[as.character(i)])
+    row_ce_mth   <- unname(row_ce_mth_map[as.character(i)])
+    row_ce_tol   <- dplyr::coalesce(unname(row_ce_tol_map[as.character(i)]), 0)
+    if (!is.na(row_ce_ratio) && abs(row_ce_ratio - 1) > same_scale_tol_dbl) {
+      aud_ce <- audit_reviewer_factor(row_ce_ratio, row_off_trk, row_off_alt, same_cur, extra_tol = row_ce_tol)
+      m_tb$Reviewer_Conversion_Status[i] <- aud_ce$status
+      if (!is.na(aud_ce$flag)) qa_vec[i] <- append_flag(qa_vec[i], aud_ce$flag)
+      audit_ls[[length(audit_ls) + 1L]] <- tibble::tibble(
+        Paper_id = pid, Perspective = persp, Time_Horizon = as.character(m_tb$Time_Horizon[i]),
+        Outcome_Measure = as.character(m_tb$Outcome_Measure[i]),
+        Metric = "CE", Ratio_Method = row_ce_mth, Source_Currency = src_curr,
+        Reviewer_Implied_Factor = round(row_ce_ratio, 4L),
+        Official_Track_Factor = round(row_off_trk, 4L),
+        Official_Alt_Factor = round(row_off_alt, 4L),
+        Min_Rel_Diff = aud_ce$rel_diff,
+        Audit_Status = aud_ce$status,
+        Audit_Reason = aud_ce$reason
+      )
+    }
+    
+    # --- B. Cost: Preserve if reviewer-converted (audit only); convert if unconverted ---
+    cost_pt_src <- if ("Cost_Point_Source" %in% names(m_tb)) dplyr::coalesce(as.character(m_tb$Cost_Point_Source[i]), "") else ""
+    m_orig_cost <- if ("Master_Orig_Cost" %in% names(m_tb))  suppressWarnings(as.numeric(m_tb$Master_Orig_Cost[i]))       else NA_real_
+    ext_c_pt    <- if ("Ext_Matched_Cost" %in% names(m_tb))  suppressWarnings(as.numeric(m_tb$Ext_Matched_Cost[i]))       else NA_real_
+    
+    has_cost_disagree <- stringr::str_detect(row_qa, "COST_MASTER_EXT_DISAGREE|COST_POINT_OUTSIDE_CI")
+    cost_rev_ratio    <- if (!is.na(m_orig_cost) && !is.na(ext_c_pt) && abs(ext_c_pt) > 1e-6) m_orig_cost / ext_c_pt else NA_real_
+    cost_already_converted <- !has_cost_disagree &&
+      !is.na(cost_rev_ratio) && cost_rev_ratio > 0 &&
+      abs(cost_rev_ratio - 1) > same_scale_tol_dbl
+    
+    if (cost_already_converted && isTRUE(preserve_reviewer_conversions_lgl)) {
+      aud_c <- audit_reviewer_factor(cost_rev_ratio, row_off_trk, row_off_alt, same_cur, extra_tol = 0)
+      if (is.na(m_tb$Reviewer_Conversion_Status[i])) m_tb$Reviewer_Conversion_Status[i] <- aud_c$status
+      if (!is.na(aud_c$flag)) qa_vec[i] <- append_flag(qa_vec[i], aud_c$flag)
+      row_flgs <- c(row_flgs, "COST_PRESERVED_REVIEWER_CONVERSION")
+      audit_ls[[length(audit_ls) + 1L]] <- tibble::tibble(
+        Paper_id = pid, Perspective = persp, Time_Horizon = as.character(m_tb$Time_Horizon[i]),
+        Outcome_Measure = as.character(m_tb$Outcome_Measure[i]),
+        Metric = "Cost", Ratio_Method = "Direct_Cost_Ratio", Source_Currency = src_curr,
+        Reviewer_Implied_Factor = round(cost_rev_ratio, 4L),
+        Official_Track_Factor = round(row_off_trk, 4L),
+        Official_Alt_Factor = round(row_off_alt, 4L),
+        Min_Rel_Diff = aud_c$rel_diff,
+        Audit_Status = aud_c$status,
+        Audit_Reason = aud_c$reason
+      )
+    } else if (isTRUE(adjust_unconverted_costs_lgl)) {
+      can_unlock_blocked <- is.na(m_tb$Cost_Pre_Conversion[i]) && !is.na(ext_c_pt) &&
+        !is.na(row_fac) &&
+        fac_src %in% c("Official_PPP_CPI", "Empirical_Cross_Currency_CE_Ratio")
+      
+      raw_pt <- if (can_unlock_blocked) ext_c_pt else m_tb$Cost_Pre_Conversion[i]
+      raw_lo <- m_tb$Cost_CI_Lower_Pre_Conversion[i]
+      raw_hi <- m_tb$Cost_CI_Upper_Pre_Conversion[i]
+      has_ci <- identical(as.character(m_tb$Cost_CI_Lower_Status[i]), "Numeric") &&
+        identical(as.character(m_tb$Cost_CI_Upper_Status[i]), "Numeric")
+      
+      if (can_unlock_blocked) {
+        c_hit <- ext_cost_lookup_tb[
+          ext_cost_lookup_tb$Paper_id == pid & ext_cost_lookup_tb$.clean_tx == strip_tag(ext_cost_txt_vec[i]),
+          , drop = FALSE
+        ]
+        if (nrow(c_hit) >= 1L &&
+            identical(as.character(c_hit$Ext_CI_Lower_Status[1L]), "Numeric") &&
+            identical(as.character(c_hit$Ext_CI_Upper_Status[1L]), "Numeric")) {
+          raw_lo <- as.numeric(c_hit$Ext_CI_Lower[1L])
+          raw_hi <- as.numeric(c_hit$Ext_CI_Upper[1L])
+          has_ci <- TRUE
+        }
+      }
+      
+      if (!is.na(raw_pt)) {
+        cost_sign_ok <- is.na(ext_c_pt) || (raw_pt * ext_c_pt >= 0)
+        cost_on_study_year <- can_unlock_blocked ||
+          (cost_pt_src == "Extended_Backfill") ||
+          (!is.na(ext_c_pt) && abs(ext_c_pt) > 1e-6 && abs((raw_pt / ext_c_pt) - 1) <= same_scale_tol_dbl) ||
+          (is.na(ext_c_pt) && fac_src == "Official_PPP_CPI" && !isTRUE(preserve_reviewer_conversions_lgl))
+        
+        cost_blocked <- has_cost_disagree || !cost_sign_ok
+        
+        if (!is.na(row_fac) && cost_on_study_year && !cost_blocked) {
+          m_tb$Cost_Pre_Conversion[i] <- raw_pt
+          if (has_ci) {
+            m_tb$Cost_CI_Lower_Pre_Conversion[i] <- raw_lo
+            m_tb$Cost_CI_Upper_Pre_Conversion[i] <- raw_hi
+          }
+          
+          did_decompose <- FALSE
+          if (isTRUE(decompose_societal_lgl) && is_soc_persp && !is.na(f_hc) && !is.na(f_gen)) {
+            peer_idx <- which(
+              tuple_key_vec == tuple_key_vec[i] &
+                seq_len(n_rows) != i &
+                !is.na(native_cost_vec) &
+                !stringr::str_detect(dplyr::coalesce(qa_orig_vec, ""), "COST_MASTER_EXT_DISAGREE|COST_POINT_OUTSIDE_CI")
+            )
+            hc_peers    <- peer_idx[m_tb$Perspective[peer_idx] == "Healthcare"]
+            payer_peers <- peer_idx[m_tb$Perspective[peer_idx] == "Payer"]
+            chosen_peer <- if (length(hc_peers) >= 1L) hc_peers[1L] else if (length(payer_peers) >= 1L) payer_peers[1L] else NA_integer_
+            
+            if (!is.na(chosen_peer)) {
+              hc_comp    <- native_cost_vec[chosen_peer]
+              nonhc_comp <- raw_pt - hc_comp
+              adj_pt     <- round((hc_comp * f_hc) + (nonhc_comp * f_gen), 2L)
+              
+              m_tb$Incremental_Cost[i]                  <- adj_pt
+              m_tb$Conversion_Index_Track[i]            <- "Societal_Decomposed_Health_Plus_General"
+              m_tb$Societal_Decomposition_Method[i]     <- "Decomposed_HC_Plus_NonHC"
+              m_tb$Societal_Subtracted_Perspective[i]   <- as.character(m_tb$Perspective[chosen_peer])
+              m_tb$Societal_HC_Component_Pre_Conv[i]    <- hc_comp
+              m_tb$Societal_NonHC_Component_Pre_Conv[i] <- nonhc_comp
+              m_tb$Conversion_Factor_Applied[i]         <- if (abs(raw_pt) > 1e-6 && (hc_comp * nonhc_comp >= 0)) round(adj_pt / raw_pt, 4L) else round(f_gen, 4L)
+              m_tb$Cost_Harmonised_Lgl[i]               <- TRUE
+              if (can_unlock_blocked) m_tb$Cost_Point_Source[i] <- paste0("Extended_Backfill_", conv_typ)
+              row_flgs <- c(row_flgs, paste0("COST_PT_SOCIETAL_DECOMPOSED_", toupper(conv_typ)))
+              
+              if (has_ci) {
+                same_sign_comps <- (hc_comp * nonhc_comp) >= 0
+                ci_fac <- if (same_sign_comps && abs(raw_pt) > 1e-6) (adj_pt / raw_pt) else f_gen
+                adj_lo <- round(raw_lo * ci_fac, 2L)
+                adj_hi <- round(raw_hi * ci_fac, 2L)
+                if (adj_pt >= adj_lo - max(1, 0.01 * abs(adj_pt)) && adj_pt <= adj_hi + max(1, 0.01 * abs(adj_pt))) {
+                  m_tb$Cost_CI_Lower[i]        <- adj_lo
+                  m_tb$Cost_CI_Upper[i]        <- adj_hi
+                  m_tb$Cost_CI_Lower_Status[i] <- "Numeric"
+                  m_tb$Cost_CI_Upper_Status[i] <- "Numeric"
+                  if (can_unlock_blocked) m_tb$Cost_CI_Source[i] <- paste0("Extended_Backfill_", conv_typ)
+                  row_flgs <- c(row_flgs, if (same_sign_comps) "SOCIETAL_CI_BLENDED_FACTOR" else "SOCIETAL_CI_APPROX_GENERAL_INDEX")
+                } else {
+                  qa_vec[i] <- append_flag(qa_vec[i], "SOCIETAL_CI_DECOMPOSITION_UNSAFE")
+                }
+              }
+              did_decompose <- TRUE
+            }
+          }
+          
+          if (!did_decompose) {
+            m_tb$Incremental_Cost[i]          <- round(raw_pt * row_fac, 2L)
+            m_tb$Conversion_Index_Track[i]    <- row_track
+            m_tb$Conversion_Factor_Applied[i] <- round(row_fac, 4L)
+            m_tb$Cost_Harmonised_Lgl[i]       <- TRUE
+            if (is_soc_persp) m_tb$Societal_Decomposition_Method[i] <- "Total_Societal_General_Index"
+            if (can_unlock_blocked) m_tb$Cost_Point_Source[i] <- paste0("Extended_Backfill_", conv_typ)
+            row_flgs <- c(row_flgs, paste0("COST_PT_", toupper(row_track)))
+            
+            if (has_ci) {
+              m_tb$Cost_CI_Lower[i]        <- round(raw_lo * row_fac, 2L)
+              m_tb$Cost_CI_Upper[i]        <- round(raw_hi * row_fac, 2L)
+              m_tb$Cost_CI_Lower_Status[i] <- "Numeric"
+              m_tb$Cost_CI_Upper_Status[i] <- "Numeric"
+              if (can_unlock_blocked) m_tb$Cost_CI_Source[i] <- paste0("Extended_Backfill_", conv_typ)
+              row_flgs <- c(row_flgs, paste0("COST_CI_", toupper(row_track)))
+            }
+          }
+          
+          if (can_unlock_blocked && stringr::str_detect(dplyr::coalesce(qa_vec[i], ""), "NON_AUD_CURRENCY")) {
+            qa_vec[i] <- remove_flag(qa_vec[i], "NON_AUD_CURRENCY")
+          }
+        } else if (fac_src %in% c("Inconsistent_Skipped", "Pending_Official_PPP_CPI") && cost_on_study_year && !cost_blocked) {
+          skipped_ls[[length(skipped_ls) + 1L]] <- tibble::tibble(
+            Paper_id = pid, Metric = "Cost", Perspective = persp,
+            Source_Currency = src_curr, Reason = fac_src, Pre_Conversion_Pt = raw_pt
+          )
+        }
+      }
+    }
+    
+    # --- C. Backfilled CE CI: align to preserved reviewer CE scale when plausible ---
+    ce_ci_src     <- if ("CE_CI_Source" %in% names(m_tb)) dplyr::coalesce(as.character(m_tb$CE_CI_Source[i]), "") else ""
+    ce_is_dimless <- is_dimensionless_ce(ext_ce_txt_vec[i]) || is_dimensionless_ce(res_txt[i])
+    has_num_ce_ci <- identical(as.character(m_tb$CE_CI_Lower_Status[i]), "Numeric") ||
+      identical(as.character(m_tb$CE_CI_Upper_Status[i]), "Numeric")
+    
+    if (isTRUE(adjust_ce_ci_backfill_lgl) && ce_ci_src == "Extended_Backfill" && has_num_ce_ci && !ce_is_dimless) {
+      m_ce_pt <- m_tb$CE_Pre_Conversion[i]
+      ce_needs_scaling <- !is.na(row_ce_ratio) && row_ce_ratio > 0 && abs(row_ce_ratio - 1) > same_scale_tol_dbl
+      
+      rev_status  <- dplyr::coalesce(m_tb$Reviewer_Conversion_Status[i], "")
+      use_rev_fac <- isTRUE(preserve_reviewer_conversions_lgl) &&
+        isTRUE(unname(emp_safe_map[pid])) &&
+        rev_status != "Implausible_Conversion"
+      ce_ci_fac   <- if (use_rev_fac) unname(emp_fac_map[pid]) else row_fac
+      
+      if (ce_needs_scaling && !is.na(ce_ci_fac)) {
+        new_lo <- if (identical(as.character(m_tb$CE_CI_Lower_Status[i]), "Numeric") && !is.na(m_tb$CE_CI_Lower_Pre_Conversion[i])) {
+          round(m_tb$CE_CI_Lower_Pre_Conversion[i] * ce_ci_fac, 2L)
+        } else {
+          m_tb$CE_CI_Lower[i]
+        }
+        new_hi <- if (identical(as.character(m_tb$CE_CI_Upper_Status[i]), "Numeric") && !is.na(m_tb$CE_CI_Upper_Pre_Conversion[i])) {
+          round(m_tb$CE_CI_Upper_Pre_Conversion[i] * ce_ci_fac, 2L)
+        } else {
+          m_tb$CE_CI_Upper[i]
+        }
+        
+        pt_brackets <- TRUE
+        if (!is.na(m_ce_pt) && identical(as.character(m_tb$CE_CI_Lower_Status[i]), "Numeric") && !is.na(new_lo)) {
+          pt_brackets <- pt_brackets && (m_ce_pt >= new_lo - max(1, 0.01 * abs(m_ce_pt)))
+        }
+        if (!is.na(m_ce_pt) && identical(as.character(m_tb$CE_CI_Upper_Status[i]), "Numeric") && !is.na(new_hi)) {
+          pt_brackets <- pt_brackets && (m_ce_pt <= new_hi + max(1, 0.01 * abs(m_ce_pt)))
+        }
+        
+        if (pt_brackets) {
+          m_tb$CE_CI_Lower[i]          <- new_lo
+          m_tb$CE_CI_Upper[i]          <- new_hi
+          m_tb$CE_CI_Source[i]         <- if (use_rev_fac) "Extended_Backfill_Reviewer_Scale" else paste0("Extended_Backfill_", conv_typ)
+          m_tb$CE_CI_Harmonised_Lgl[i] <- TRUE
+          if (is.na(m_tb$Conversion_Factor_Applied[i])) m_tb$Conversion_Factor_Applied[i] <- round(ce_ci_fac, 4L)
+          if (is.na(m_tb$Conversion_Index_Track[i]))    m_tb$Conversion_Index_Track[i]    <- if (use_rev_fac) "Reviewer_Matched_CE_Scale" else row_track
+          row_flgs <- c(row_flgs, if (use_rev_fac) "CE_CI_ALIGNED_TO_REVIEWER_SCALE" else paste0("CE_CI_", toupper(row_track)))
+        } else {
+          qa_vec[i] <- append_flag(qa_vec[i], "CE_CI_CONVERSION_FAILED_BRACKET")
+          skipped_ls[[length(skipped_ls) + 1L]] <- tibble::tibble(
+            Paper_id = pid, Metric = "CE_CI", Perspective = persp,
+            Source_Currency = src_curr, Reason = "Scaled CI failed point-inside-CI bracket test", Pre_Conversion_Pt = m_ce_pt
+          )
+        }
+      }
+    }
+    
+    if (length(row_flgs) > 0L) {
+      m_tb$Harmonisation_Flag[i] <- paste(unique(row_flgs), collapse = "; ")
+    }
+  }
+  
+  m_tb$QA_Flags <- qa_vec
+  
+  # 6. Build conversion_audit_tb & refresh QA/KPI summaries
+  conversion_audit_tb <- if (length(audit_ls) > 0L) {
+    dplyr::bind_rows(audit_ls) %>%
+      dplyr::arrange(
+        factor(.data$Audit_Status, levels = c("Implausible_Conversion", "Minor_Source_Diff", "No_Official_Benchmark", "Aligned_With_Official")),
+        .data$Paper_id
+      )
+  } else {
+    tibble::tibble(
+      Paper_id = character(), Perspective = character(), Time_Horizon = character(), Outcome_Measure = character(),
+      Metric = character(), Ratio_Method = character(), Source_Currency = character(),
+      Reviewer_Implied_Factor = numeric(), Official_Track_Factor = numeric(), Official_Alt_Factor = numeric(),
+      Min_Rel_Diff = numeric(), Audit_Status = character(), Audit_Reason = character()
+    )
+  }
+  
+  non_empty_flags <- qa_vec[!is.na(qa_vec) & nzchar(qa_vec)]
+  qa_summary_tb <- if (length(non_empty_flags) == 0L) {
+    tibble::tibble(QA_Flags = character(), n = integer())
+  } else {
+    tibble::tibble(QA_Flags = unlist(stringr::str_split(non_empty_flags, ";\\s*"))) %>%
+      dplyr::count(.data$QA_Flags, sort = TRUE)
+  }
+  
+  refreshed_kpi_tb <- tibble::tibble(
+    Total_Rows             = n_rows,
+    Total_Papers           = dplyr::n_distinct(m_tb$Paper_id),
+    Cost_Point_Coverage    = round(100 * mean(!is.na(m_tb$Incremental_Cost)), 1L),
+    Cost_CI_Coverage       = round(100 * mean(!is.na(m_tb$Cost_CI_Lower_Status)), 1L),
+    Outcome_Point_Coverage = round(100 * mean(!is.na(m_tb$Incremental_Outcome)), 1L),
+    Outcome_CI_Coverage    = round(100 * mean(!is.na(m_tb$Outcome_CI_Lower_Status)), 1L),
+    CE_Point_Coverage      = round(100 * mean(!is.na(m_tb$Cost_Effectiveness_Value) |
+                                                dplyr::coalesce(m_tb$Cost_Effectiveness_Status, "") %in% c("Dominant", "Dominated")), 1L),
+    CE_CI_Coverage         = round(100 * mean(!is.na(m_tb$CE_CI_Lower_Status)), 1L),
+    CE_CI_Backfilled_N     = sum(stringr::str_starts(dplyr::coalesce(m_tb$CE_CI_Source, ""), "Extended_Backfill")),
+    Flagged_Rows           = length(non_empty_flags),
+    Unmatched_Ext_Items    = if (!is.null(he_pipe_ls$unmatched_ext_tb)) nrow(he_pipe_ls$unmatched_ext_tb) else NA_integer_
+  )
+  
+  harmonised_changes_tb <- m_tb %>%
+    dplyr::filter(.data$Cost_Harmonised_Lgl | .data$CE_CI_Harmonised_Lgl) %>%
+    dplyr::select(
+      dplyr::any_of(c(
+        "Paper_id", "Perspective", "Time_Horizon", "Outcome_Measure",
+        "Source_Currency", "Target_Currency", "Conversion_Index_Track",
+        "Societal_Decomposition_Method", "Societal_HC_Component_Pre_Conv", "Societal_NonHC_Component_Pre_Conv",
+        "Conversion_Factor_Applied", "Conversion_Factor_Source", "Harmonisation_Flag",
+        "Cost_Pre_Conversion", "Incremental_Cost",
+        "Cost_CI_Lower_Pre_Conversion", "Cost_CI_Upper_Pre_Conversion", "Cost_CI_Lower", "Cost_CI_Upper",
+        "CE_Pre_Conversion", "CE_CI_Lower_Pre_Conversion", "CE_CI_Upper_Pre_Conversion", "CE_CI_Lower", "CE_CI_Upper"
+      ))
+    )
+  
+  harmonised_skipped_tb <- if (length(skipped_ls) > 0L) {
+    dplyr::bind_rows(skipped_ls)
+  } else {
+    tibble::tibble(
+      Paper_id = character(), Metric = character(), Perspective = character(),
+      Source_Currency = character(), Reason = character(), Pre_Conversion_Pt = numeric()
+    )
+  }
+  
+  out_ls <- he_pipe_ls
+  out_ls$master_ci_tb          <- dplyr::select(m_tb, -".master_row_id")
+  out_ls$qa_summary_tb         <- qa_summary_tb
+  out_ls$kpi_tb                <- refreshed_kpi_tb
+  out_ls$conversion_factors_tb <- paper_factors_tb
+  out_ls$conversion_audit_tb   <- conversion_audit_tb
+  out_ls$harmonised_changes_tb <- harmonised_changes_tb
+  out_ls$harmonised_skipped_tb <- harmonised_skipped_tb
+  out_ls
+}
 make_reporting_master_tb <- function(
     master_candidate_tb,
     paper_metadata_tb,
@@ -5939,6 +9249,264 @@ make_result_classification <- function(label_chr) {
     
   )
   
+}
+make_reviewer_guide_html <- function(
+    visual_compare_tb,
+    target_currency_chr = "AUD",
+    target_price_year_int = 2024L
+) {
+  n_rows   <- nrow(visual_compare_tb)
+  n_papers <- dplyr::n_distinct(visual_compare_tb$Paper_id)
+  qa_vec   <- dplyr::coalesce(as.character(visual_compare_tb$QA_Flags), "")
+  n_impl   <- sum(stringr::str_detect(qa_vec, "IMPLAUSIBLE"))
+  n_flag   <- sum(nzchar(stringr::str_squish(qa_vec)) & !stringr::str_detect(qa_vec, "IMPLAUSIBLE"))
+  n_clean  <- n_rows - n_impl - n_flag
+  gen_date <- format(Sys.Date(), "%d %b %Y")
+  tgt_yr   <- as.character(as.integer(target_price_year_int))
+  tgt_curr <- as.character(target_currency_chr)
+  tgt_lbl  <- paste(tgt_yr, tgt_curr)
+  
+  css_txt <- "
+    .he-qa-wrap { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #1f2937; margin-bottom: 12px; }
+    .he-qa-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; background: #0f172a; color: #f8fafc; padding: 12px 16px; border-radius: 8px 8px 0 0; }
+    .he-qa-title { font-size: 16px; font-weight: 700; margin: 0; }
+    .he-qa-sub { font-size: 12px; color: #cbd5e1; margin-top: 2px; }
+    .he-qa-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .he-pill { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+    .he-pill-clean { background: #d1e7dd; color: #0f5132; border-color: #a3cfbb; }
+    .he-pill-flag  { background: #fff3cd; color: #664d03; border-color: #ffe69c; }
+    .he-pill-impl  { background: #f8d7da; color: #842029; border-color: #f1aeb5; }
+    .he-guide-outer { border: 1px solid #cbd5e1; border-top: none; border-radius: 0 0 8px 8px; background: #f8fafc; }
+    .he-guide-outer > summary { cursor: pointer; padding: 10px 16px; font-weight: 600; font-size: 13.5px; color: #1e3a8a; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+    .he-guide-outer > summary::-webkit-details-marker { display: none; }
+    .he-guide-outer > summary::after { content: '+ Expand Guide'; font-size: 12px; font-weight: 600; color: #2563eb; background: #eff6ff; padding: 2px 8px; border-radius: 4px; border: 1px solid #bfdbfe; }
+    .he-guide-outer[open] > summary::after { content: '- Collapse Guide'; }
+    .he-guide-body { padding: 4px 16px 14px 16px; border-top: 1px solid #e2e8f0; font-size: 13px; line-height: 1.5; }
+    .he-sub { border: 1px solid #e2e8f0; border-radius: 6px; background: #ffffff; margin-top: 8px; }
+    .he-sub > summary { cursor: pointer; padding: 8px 12px; font-weight: 600; font-size: 13px; color: #0f172a; background: #f1f5f9; border-radius: 6px; }
+    .he-sub[open] > summary { border-bottom: 1px solid #e2e8f0; border-radius: 6px 6px 0 0; }
+    .he-sub-content { padding: 10px 14px; }
+    .he-sub-content p { margin: 0 0 8px 0; }
+    .he-sub-content ul, .he-sub-content ol { margin: 4px 0 10px 0; padding-left: 20px; }
+    .he-sub-content li { margin-bottom: 5px; }
+    .he-sub-content h4 { margin: 12px 0 6px 0; font-size: 13px; color: #1e3a8a; border-bottom: 1px solid #e2e8f0; padding-bottom: 3px; }
+    .he-tbl { width: 100%; border-collapse: collapse; margin: 6px 0 10px 0; font-size: 12.5px; }
+    .he-tbl th, .he-tbl td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; vertical-align: top; }
+    .he-tbl th { background: #f8fafc; font-weight: 600; color: #334155; }
+    .he-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; color: #0f172a; }
+    .he-swatch { display: inline-block; padding: 1px 7px; border-radius: 4px; font-weight: 600; font-size: 11.5px; }
+    .he-sw-blue  { background: #eef6ff; color: #1e3a8a; border: 1px solid #bfdbfe; }
+    .he-sw-red   { background: #f8d7da; color: #842029; border: 1px solid #f1aeb5; }
+    .he-sw-amber { background: #fff3cd; color: #664d03; border: 1px solid #ffe69c; }
+    .he-sw-green { background: #d1e7dd; color: #0f5132; border: 1px solid #a3cfbb; }
+  "
+  
+  body_html <- "
+  <div class='he-qa-wrap'>
+    <div class='he-qa-header'>
+      <div>
+        <div class='he-qa-title'>Health Economic Extraction &amp; Harmonisation &mdash; Interactive Visual QA</div>
+        <div class='he-qa-sub'>Target standard: <strong>__TGT_LBL__</strong> &bull; Generated: __GEN_DATE__ &bull; 1 row = 1 economic comparison (offline standalone)</div>
+      </div>
+      <div class='he-qa-pills'>
+        <span class='he-pill'>__N_PAPERS__ Studies</span>
+        <span class='he-pill'>__N_ROWS__ Comparisons</span>
+        <span class='he-pill he-pill-clean'>Clean: __N_CLEAN__</span>
+        <span class='he-pill he-pill-flag'>Flagged: __N_FLAG__</span>
+        <span class='he-pill he-pill-impl'>Implausible: __N_IMPL__</span>
+      </div>
+    </div>
+
+    <details class='he-guide-outer'>
+      <summary>Reviewer Guide, Data Dictionary &amp; Validation Workflow</summary>
+      <div class='he-guide-body'>
+        <p style='margin-top:8px;'>Use this interactive table to audit extracted incremental costs, outcomes, cost-effectiveness (CE) metrics, and 95% confidence/uncertainty intervals against the original raw extraction sheets. All final monetary outputs are standardised to <strong>__TGT_LBL__</strong>.</p>
+
+        <!-- 1. CORE RULES -->
+        <details class='he-sub'>
+          <summary>1. Core Pipeline Rules (What Was Automated vs. Preserved)</summary>
+          <div class='he-sub-content'>
+            <ol>
+              <li><strong>Reviewer conversions are never overwritten.</strong> Where the original Master sheet already holds a reviewer-converted __TGT_LBL__ cost or ICER (differing from the native Extended sheet value by &gt;1%), the pipeline preserves the reviewer&rsquo;s number verbatim and audits it against official macroeconomic benchmarks.</li>
+              <li><strong>Unconverted &amp; foreign-currency values are harmonised via CCEMG&ndash;EPPI-Centre order.</strong> Unconverted study-year costs and backfilled CIs are inflated (or deflated, for 2025&ndash;2026 price years) in their original local currency to __TGT_YR__ first, then converted to __TGT_CURR__ using __TGT_YR__ Purchasing Power Parities (PPPs).</li>
+              <li><strong>Dual-track index routing &amp; Societal decomposition:</strong>
+                <ul>
+                  <li><em>Healthcare &amp; Payer perspectives</em> use national <strong>Health CPI</strong> (OECD COICOP 06) and <strong>Health PPP</strong> (OECD Health PPP, falling back to World Bank General series where unavailable).</li>
+                  <li><em>Societal perspectives</em> are decomposed whenever a matching Healthcare/Payer row exists for the same comparison: the healthcare component uses the <strong>Health track</strong>, and the non-healthcare residual (&Delta;C<sub>Societal</sub> &minus; &Delta;C<sub>Healthcare</sub>) uses the <strong>General track</strong> (World Bank GDP Deflator + GDP PPP). Where no matching Healthcare row exists, total societal cost uses the <strong>General track</strong>.</li>
+                </ul>
+              </li>
+              <li><strong>Confidence interval (CI) alignment:</strong> Backfilled study-year CE CIs are scaled to match the preserved reviewer CE point estimate whenever plausible, and every scaled CI is verified to bracket its point estimate.</li>
+            </ol>
+          </div>
+        </details>
+
+        <!-- 2. NAVIGATION & LEGEND -->
+        <details class='he-sub'>
+          <summary>2. Navigating Table Controls &amp; Colour Legend</summary>
+          <div class='he-sub-content'>
+            <h4>Toolbar Column Presets &amp; Controls</h4>
+            <ul>
+              <li><strong>Cost + Raw:</strong> Comparison ID, pricing metadata, pre- vs. post-conversion costs &amp; CIs, matched snippet, <span class='he-code'>QA_Flags</span>, and raw Summary/Extended cost text.</li>
+              <li><strong>Outcome + Raw:</strong> Comparison ID, incremental outcome point estimates &amp; CIs, <span class='he-code'>QA_Flags</span>, and raw outcome text.</li>
+              <li><strong>CE + Raw:</strong> Comparison ID, pricing metadata, CE point estimates, status (<span class='he-code'>Dominant</span>/<span class='he-code'>Dominated</span>), pre- vs. post-scaling CE CIs, matched snippet, and raw CE/ICER text.</li>
+              <li><strong>QA &amp; Audit:</strong> Compact triage view pairing <span class='he-code'>QA_Status</span>, <span class='he-code'>Reviewer_Conversion_Status</span>, <span class='he-code'>QA_Flags</span>, and original vs. final Cost and CE point estimates.</li>
+              <li><strong>Select Columns / Drag Headers:</strong> Toggle any individual column, or drag column headers left/right to place any two columns side-by-side.</li>
+              <li><strong>Row Filters &amp; Export:</strong> Use the filter boxes directly below headers (multi-select dropdowns for categories, sliders for numbers, substring search for text). Long text cells scroll internally. <strong>Export Filtered CSV / Excel</strong> exports only the currently filtered rows and visible columns.</li>
+            </ul>
+            <h4>Visual Colour Legend</h4>
+            <table class='he-tbl'>
+              <thead><tr><th>Highlight</th><th>Columns</th><th>Meaning</th></tr></thead>
+              <tbody>
+                <tr><td><span class='he-swatch he-sw-blue'>Light Blue (Bold)</span></td><td><span class='he-code'>Incremental_Cost</span>, <span class='he-code'>Cost_Effectiveness_Value</span></td><td>Final authoritative __TGT_LBL__ values used in downstream synthesis.</td></tr>
+                <tr><td><span class='he-swatch he-sw-red'>Red</span></td><td><span class='he-code'>QA_Status</span> (<span class='he-code'>Implausible</span>), <span class='he-code'>Reviewer_Conversion_Status</span></td><td>High-priority discrepancy: sign flip, wrong inflation/deflation direction, or &gt;25% divergence from official benchmarks.</td></tr>
+                <tr><td><span class='he-swatch he-sw-amber'>Amber</span></td><td><span class='he-code'>QA_Status</span> (<span class='he-code'>Flagged</span>), <span class='he-code'>Reviewer_Conversion_Status</span></td><td>Needs verification: ambiguous match tie, Master vs. Extended disagreement, CI bracket issue, or 10%&ndash;25% index source difference.</td></tr>
+                <tr><td><span class='he-swatch he-sw-green'>Green</span></td><td><span class='he-code'>QA_Status</span> (<span class='he-code'>Clean</span>), <span class='he-code'>Reviewer_Conversion_Status</span></td><td>No automated QA flags triggered; reviewer conversion aligns within 10% of official benchmarks.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+
+        <!-- 3. DATA DICTIONARY -->
+        <details class='he-sub'>
+          <summary>3. Field-by-Field Data Dictionary</summary>
+          <div class='he-sub-content'>
+            <h4>A. Comparison Identity &amp; Triage</h4>
+            <table class='he-tbl'>
+              <thead><tr><th>Column</th><th>Meaning</th><th>Derivation</th></tr></thead>
+              <tbody>
+                <tr><td><span class='he-code'>Paper_id</span>, <span class='he-code'>Author_Year</span></td><td>Unique study ID and citation label.</td><td>Copied directly from Master / Extended sheets.</td></tr>
+                <tr><td><span class='he-code'>Country</span></td><td>Primary study country for macro index lookup.</td><td>Resolved from study metadata; multi-country strings match the country aligned with <span class='he-code'>Source_Currency</span>.</td></tr>
+                <tr><td><span class='he-code'>Perspective</span>, <span class='he-code'>Time_Horizon</span>, <span class='he-code'>Outcome_Measure</span></td><td>Economic perspective, modelling/trial horizon, and effectiveness unit (e.g., QALY, DALY, K10).</td><td>Cleaned labels from Master/Extended sheets (<span class='he-code'>NA</span> where single/unspecified).</td></tr>
+                <tr><td><span class='he-code'>QA_Status</span></td><td>Quick triage bucket (<span class='he-code'>Implausible</span>, <span class='he-code'>Flagged</span>, <span class='he-code'>Clean</span>).</td><td>Derived from <span class='he-code'>QA_Flags</span> severity.</td></tr>
+                <tr><td><span class='he-code'>Final_Intervention</span> / <span class='he-code'>Final_Comparator</span></td><td>Evaluated intervention and reference comparator arms.</td><td>Standardised arm descriptions from Master extraction.</td></tr>
+              </tbody>
+            </table>
+
+            <h4>B. Pricing Metadata &amp; Conversion Provenance</h4>
+            <table class='he-tbl'>
+              <thead><tr><th>Column</th><th>Meaning</th><th>Derivation</th></tr></thead>
+              <tbody>
+                <tr><td><span class='he-code'>Source_Currency</span></td><td>Original 3-letter ISO currency code (e.g., AUD, GBP, USD, EUR).</td><td>Priority: Summary pricing column &rarr; Extended pricing column &rarr; Extended text currency symbols &rarr; country default.</td></tr>
+                <tr><td><span class='he-code'>Source_Price_Year</span></td><td>Original base/costing year of the study.</td><td>Parsed from <span class='he-code'>Year_of_Pricing</span> (Extended) or <span class='he-code'>Year of pricing &amp; Discounting</span> (Summary). Financial years (e.g., 2018&ndash;19) resolve to end year (2019). Falls back to Publication Year &minus; 1 only if unreported.</td></tr>
+                <tr><td><span class='he-code'>Conversion_Index_Track</span></td><td>Macroeconomic index track applied to this row.</td><td><span class='he-code'>Health_PPP_CPI</span>, <span class='he-code'>Societal_Decomposed_Health_Plus_General</span>, <span class='he-code'>General_GDP_CPI</span>, or <span class='he-code'>Reviewer_Matched_CE_Scale</span> (<span class='he-code'>NA</span> if untouched).</td></tr>
+                <tr><td><span class='he-code'>Conversion_Factor_Applied</span></td><td>Exact numeric multiplier applied to pre-conversion figures.</td><td>Official <span class='he-code'>CPI &times; PPP</span> factor, effective blended ratio for same-sign decomposed Societal rows, or verified reviewer ratio for CE CI scaling.</td></tr>
+              </tbody>
+            </table>
+
+            <h4>C. Incremental Cost (Pre-Conversion vs. Final __TGT_LBL__)</h4>
+            <table class='he-tbl'>
+              <thead><tr><th>Column</th><th>Meaning</th><th>Derivation</th></tr></thead>
+              <tbody>
+                <tr><td><span class='he-code'>Master_Orig_Cost</span></td><td>Original incremental cost recorded in Master.</td><td>Copied verbatim prior to backfilling or harmonisation.</td></tr>
+                <tr><td><span class='he-code'>Ext_Matched_Cost</span></td><td>Native study-year incremental cost from Extended sheet.</td><td>Parsed from <span class='he-code'>Matched_Cost_Ext_Text</span> in original currency &amp; year.</td></tr>
+                <tr><td><span class='he-code'>Cost_Pre_Conversion</span></td><td>Cost value immediately prior to CPI/PPP scaling.</td><td>Equals <span class='he-code'>Master_Orig_Cost</span> if present, else backfilled <span class='he-code'>Ext_Matched_Cost</span>.</td></tr>
+                <tr><td><strong><span class='he-code'>Incremental_Cost</span></strong></td><td><strong>Final incremental cost in __TGT_LBL__.</strong></td><td>Preserved reviewer conversion, or <span class='he-code'>Cost_Pre_Conversion</span> adjusted via the assigned index track / Societal decomposition.</td></tr>
+                <tr><td><span class='he-code'>Cost_CI_Lower/Upper_Pre_Conversion</span></td><td>95% CI/UI bounds immediately prior to harmonisation.</td><td>Pre-scaling snapshot.</td></tr>
+                <tr><td><strong><span class='he-code'>Cost_CI_Lower</span> / <span class='he-code'>Cost_CI_Upper</span></strong></td><td><strong>Final 95% CI/UI bounds in __TGT_LBL__.</strong></td><td>Scaled alongside <span class='he-code'>Incremental_Cost</span> (opposite-sign decomposed Societal CIs use the General index and pass bracket checks).</td></tr>
+                <tr><td><span class='he-code'>Cost_Point_Source</span>, <span class='he-code'>Cost_CI_Source</span></td><td>Source provenance of final cost point and CI.</td><td><span class='he-code'>Master</span>, <span class='he-code'>Extended_Backfill</span>, <span class='he-code'>Extended_Backfill_CPI_Only</span>, or <span class='he-code'>Extended_Backfill_PPP_and_CPI</span>.</td></tr>
+                <tr><td><span class='he-code'>Matched_Cost_Ext_Text</span></td><td>Exact parsed snippet from Extended matched to this row.</td><td>Automated context match on paper, arm, perspective, and horizon.</td></tr>
+              </tbody>
+            </table>
+
+            <h4>D. Incremental Outcome (Unscaled)</h4>
+            <table class='he-tbl'>
+              <thead><tr><th>Column</th><th>Meaning</th><th>Derivation</th></tr></thead>
+              <tbody>
+                <tr><td><span class='he-code'>Incremental_Outcome</span>, <span class='he-code'>Ext_Matched_Outcome</span></td><td>Final and Extended-matched incremental effectiveness (e.g., QALYs, DALYs).</td><td>Extracted from Master or backfilled from Extended; never currency-scaled.</td></tr>
+                <tr><td><span class='he-code'>Outcome_CI_Lower</span>, <span class='he-code'>Outcome_CI_Upper</span></td><td>95% CI/UI bounds for incremental outcome.</td><td>Extracted from Master or backfilled from Extended text.</td></tr>
+              </tbody>
+            </table>
+
+            <h4>E. Cost-Effectiveness (ICER / ROI / BCR / NMB)</h4>
+            <table class='he-tbl'>
+              <thead><tr><th>Column</th><th>Meaning</th><th>Derivation</th></tr></thead>
+              <tbody>
+                <tr><td><span class='he-code'>Master_Orig_CE</span>, <strong><span class='he-code'>Cost_Effectiveness_Value</span></strong></td><td>Original Master CE value and final authoritative numeric CE value in __TGT_LBL__.</td><td>Reviewer-converted Master CE values are preserved verbatim (never overwritten).</td></tr>
+                <tr><td><span class='he-code'>Cost_Effectiveness_Status</span></td><td>Qualitative quadrant outcome (<span class='he-code'>Dominant</span>, <span class='he-code'>Dominated</span>).</td><td>Parsed from Master/Summary CE text when non-numeric.</td></tr>
+                <tr><td><span class='he-code'>CE_CI_Lower/Upper_Pre_Conversion</span></td><td>CE CI bounds prior to harmonisation.</td><td>Snapshot before backfilled study-year CE CIs were scaled.</td></tr>
+                <tr><td><strong><span class='he-code'>CE_CI_Lower</span> / <span class='he-code'>CE_CI_Upper</span></strong></td><td><strong>Final numeric CE CI bounds.</strong></td><td>Scaled to match preserved reviewer CE scale when backfilled from unadjusted Extended text; untouched for dimensionless ROI/BCR or qualitative bounds.</td></tr>
+                <tr><td><span class='he-code'>CE_CI_Source</span>, <span class='he-code'>Matched_CE_Ext_Text</span></td><td>Provenance of CE CI and exact matched Extended/Summary CE snippet.</td><td>Used to align backfilled CIs and audit reviewer conversions.</td></tr>
+              </tbody>
+            </table>
+
+            <h4>F. QA &amp; Harmonisation Audit Fields + G. Raw Ground-Truth Source Text</h4>
+            <table class='he-tbl'>
+              <thead><tr><th>Column</th><th>Meaning</th></tr></thead>
+              <tbody>
+                <tr><td><span class='he-code'>Harmonisation_Flag</span></td><td>Informational log of every automated scaling, preservation, or Societal decomposition action applied.</td></tr>
+                <tr><td><span class='he-code'>Reviewer_Conversion_Status</span></td><td>Audit verdict comparing reviewer-implied multiplier against official Health/General benchmarks.</td></tr>
+                <tr><td><span class='he-code'>QA_Flags</span></td><td>Semicolon-separated actionable warnings requiring reviewer verification.</td></tr>
+                <tr><td><span class='he-code'>Raw_Sum_Pricing</span>, <span class='he-code'>Raw_Ext_Pricing</span></td><td>Verbatim pricing/discounting text from original Summary &amp; Extended sheets.</td></tr>
+                <tr><td><span class='he-code'>Raw_Sum_Costs</span>, <span class='he-code'>Raw_Sum_Out</span>, <span class='he-code'>Raw_Sum_CE_2024</span></td><td>Verbatim Costs, Outcomes, and 2024 AUD CE cells from original Summary sheet.</td></tr>
+                <tr><td><span class='he-code'>Raw_Ext_Results</span>, <span class='he-code'>Raw_Ext_ICER</span></td><td>Verbatim full Results and ICER/ROI/BCR text blocks from original Extended sheet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+
+        <!-- 4. FLAG REFERENCE -->
+        <details class='he-sub'>
+          <summary>4. Interpreting QA Flags &amp; Harmonisation Codes</summary>
+          <div class='he-sub-content'>
+            <h4>Actionable Warnings (<span class='he-code'>QA_Flags</span>)</h4>
+            <table class='he-tbl'>
+              <thead><tr><th>Flag</th><th>Meaning</th><th>What to Check</th></tr></thead>
+              <tbody>
+                <tr><td><span class='he-code'>REVIEWER_CONVERSION_IMPLAUSIBLE</span></td><td>Sign flip, wrong inflation/deflation direction, or &gt;25% divergence from both Health and General official factors.</td><td>Compare <span class='he-code'>Master_Orig_CE</span> / <span class='he-code'>Master_Orig_Cost</span> against <span class='he-code'>Raw_Sum_CE_2024</span> &amp; <span class='he-code'>Raw_Ext_Results</span> for copy-paste errors, arm shifts, or unit mismatches.</td></tr>
+                <tr><td><span class='he-code'>REVIEWER_CONVERSION_SOURCE_DIFF</span></td><td>Reviewer conversion differs by 10%&ndash;25% from the nearest official factor.</td><td>Usually a different published CPI/FX source, or a study-year figure accidentally left uninflated. Verify against <span class='he-code'>Raw_Sum_CE_2024</span>.</td></tr>
+                <tr><td><span class='he-code'>*_MASTER_EXT_DISAGREE</span></td><td>Master and matched Extended values disagree beyond conversion/rounding tolerance.</td><td>Check for Master typos, per-patient vs. cohort unit differences, or wrong-arm automated matching.</td></tr>
+                <tr><td><span class='he-code'>*_AMBIGUOUS_TIE</span></td><td>Multiple Extended snippets tied equally during matching (<span class='he-code'>AMBIGUOUS_TIE:</span> prefix).</td><td>Read <span class='he-code'>Raw_Ext_Results</span> to confirm the right comparison value was captured or fill missing <span class='he-code'>NA</span>s.</td></tr>
+                <tr><td><span class='he-code'>*_POINT_OUTSIDE_CI</span> / <span class='he-code'>*_FAILED_BRACKET</span></td><td>Point estimate falls outside lower&ndash;upper CI bounds (or scaled CI failed bracket verification).</td><td>Check whether a CI from a different arm or metric (e.g., NMB vs. ICER) attached to the row.</td></tr>
+              </tbody>
+            </table>
+            <h4>Informational Audit Codes (<span class='he-code'>Harmonisation_Flag</span> &mdash; Not Errors)</h4>
+            <ul>
+              <li><span class='he-code'>COST_PRESERVED_REVIEWER_CONVERSION</span> &mdash; Master cost was already converted by reviewers and kept unchanged.</li>
+              <li><span class='he-code'>COST_PT_HEALTH_PPP_CPI</span> / <span class='he-code'>COST_PT_GENERAL_GDP_CPI</span> &mdash; Unconverted cost (and CI) harmonised on the Health or General track.</li>
+              <li><span class='he-code'>COST_PT_SOCIETAL_DECOMPOSED_*</span> &mdash; Societal cost decomposed into Healthcare (Health track) + Non-Healthcare (General track).</li>
+              <li><span class='he-code'>SOCIETAL_CI_BLENDED_FACTOR</span> / <span class='he-code'>SOCIETAL_CI_APPROX_GENERAL_INDEX</span> &mdash; Decomposed Societal CI scaled via exact blended ratio (same-sign components) or General track factor (opposite-sign components, bracket-verified).</li>
+              <li><span class='he-code'>CE_CI_ALIGNED_TO_REVIEWER_SCALE</span> &mdash; Backfilled study-year CE CI scaled to match the reviewer&rsquo;s preserved __TGT_LBL__ CE point estimate.</li>
+            </ul>
+          </div>
+        </details>
+
+        <!-- 5. VALIDATION WORKFLOW -->
+        <details class='he-sub'>
+          <summary>5. Step-by-Step Reviewer Validation Workflow</summary>
+          <div class='he-sub-content'>
+            <ol>
+              <li><strong>Triage Red (<span class='he-code'>Implausible</span>) rows first:</strong> Click <strong>QA &amp; Audit</strong> and filter <span class='he-code'>QA_Status</span> to <strong>Implausible</strong>. Switch to <strong>Cost + Raw</strong> or <strong>CE + Raw</strong> (keeping <span class='he-code'>Paper_id</span> filtered) and check the blue final value against <span class='he-code'>Raw_Sum_CE_2024</span>, <span class='he-code'>Raw_Sum_Costs</span>, and <span class='he-code'>Raw_Ext_Results</span>.</li>
+              <li><strong>Work through Amber (<span class='he-code'>Flagged</span>) rows by flag family:</strong> Filter <span class='he-code'>QA_Status</span> to <strong>Flagged</strong>, then filter <span class='he-code'>QA_Flags</span> sequentially for: (a) <span class='he-code'>DISAGREE</span>, (b) <span class='he-code'>OUTSIDE_CI</span> / <span class='he-code'>FAILED_BRACKET</span>, (c) <span class='he-code'>AMBIGUOUS_TIE</span>, and (d) <span class='he-code'>SOURCE_DIFF</span>.</li>
+              <li><strong>Spot-check automated harmonisations &amp; Societal splits:</strong> Clear filters, click <strong>Cost + Raw</strong>, and filter <span class='he-code'>Harmonisation_Flag</span> to <span class='he-code'>DECOMPOSED</span> or <span class='he-code'>PPP_AND_CPI</span>. Confirm <span class='he-code'>Source_Currency</span>, <span class='he-code'>Source_Price_Year</span>, and <span class='he-code'>Conversion_Factor_Applied</span> against <span class='he-code'>Raw_Ext_Pricing</span> and <span class='he-code'>Raw_Sum_Pricing</span>.</li>
+              <li><strong>Verify Outcome completeness:</strong> Click <strong>Outcome + Raw</strong>, scan rows where <span class='he-code'>Incremental_Outcome</span> is blank, and check <span class='he-code'>Raw_Sum_Out</span> / <span class='he-code'>Raw_Ext_Results</span> to distinguish truly unreported outcomes from unparsed text.</li>
+              <li><strong>Export decisions for reproducible updates:</strong> With your filtered subset visible, click <strong>Export Filtered Excel</strong> and add two columns&mdash;<span class='he-code'>Reviewer_Decision</span> (<span class='he-code'>Approved</span> / <span class='he-code'>Edit_Master</span> / <span class='he-code'>Override_Price_Year</span> / <span class='he-code'>Fix_Match</span>) and <span class='he-code'>Reviewer_Note</span>&mdash;so manual corrections feed cleanly back into the R pipeline.</li>
+            </ol>
+          </div>
+        </details>
+      </div>
+    </details>
+  </div>
+  "
+  
+  tokens <- list(
+    `__TGT_LBL__`  = tgt_lbl,
+    `__TGT_YR__`   = tgt_yr,
+    `__TGT_CURR__` = tgt_curr,
+    `__GEN_DATE__` = gen_date,
+    `__N_PAPERS__` = as.character(n_papers),
+    `__N_ROWS__`   = as.character(n_rows),
+    `__N_CLEAN__`  = as.character(n_clean),
+    `__N_FLAG__`   = as.character(n_flag),
+    `__N_IMPL__`   = as.character(n_impl)
+  )
+  for (nm in names(tokens)) {
+    body_html <- gsub(nm, tokens[[nm]], body_html, fixed = TRUE)
+  }
+  
+  htmltools::tagList(
+    htmltools::tags$style(htmltools::HTML(css_txt)),
+    htmltools::HTML(body_html)
+  )
 }
 make_scaled_numeric_values <- function(
     values_dbl,
@@ -6113,6 +9681,270 @@ make_split_cases <- function(x) {
   )
   
 }
+make_study_meta_tb <- function(
+    he_pipe_ls,
+    raw_data_ls = NULL,
+    manual_overrides_tb = NULL,
+    target_price_year_int = 2024L,
+    pub_year_fallback_lag_int = 1L,
+    min_valid_year_int = 1990L,
+    max_valid_year_int = as.integer(format(Sys.Date(), "%Y"))
+) {
+  m_tb <- he_pipe_ls$master_ci_tb %>%
+    dplyr::mutate(Paper_id = as.character(.data$Paper_id))
+  
+  first_non_na <- function(x) {
+    v <- as.character(x)
+    v <- v[!is.na(v) & nzchar(stringr::str_squish(v))]
+    if (length(v) == 0L) NA_character_ else v[1L]
+  }
+  
+  canon_curr <- function(x) {
+    v <- stringr::str_to_upper(stringr::str_squish(as.character(x)))
+    v <- stringr::str_remove(v, "_BARE_DOLLAR$")
+    dplyr::case_when(
+      is.na(v) | !nzchar(v) | v %in% c("NA", "UNKNOWN", "NR") ~ NA_character_,
+      v %in% c("AU$", "A$", "AUD$")                           ~ "AUD",
+      v %in% c("US$", "USD$")                                 ~ "USD",
+      v %in% c("UK£", "£")                                    ~ "GBP",
+      v %in% c("€")                                           ~ "EUR",
+      v %in% c("NZ$")                                         ~ "NZD",
+      v %in% c("CA$", "C$")                                   ~ "CAD",
+      TRUE                                                    ~ v
+    )
+  }
+  
+  country_to_curr <- function(ctry) {
+    xl <- stringr::str_squish(stringr::str_to_lower(dplyr::coalesce(as.character(ctry), "")))
+    dplyr::case_when(
+      xl %in% c("au", "aus", "australia")                                                   ~ "AUD",
+      xl %in% c("uk", "u.k.", "gbr", "united kingdom", "england", "scotland", "wales")      ~ "GBP",
+      xl %in% c("us", "u.s.", "usa", "u.s.a.", "united states", "united states of america") ~ "USD",
+      xl %in% c("nz", "nzl", "new zealand")                                                 ~ "NZD",
+      xl %in% c("ca", "can", "canada")                                                      ~ "CAD",
+      xl %in% c("nl", "nld", "netherlands", "the netherlands", "de", "deu", "germany",
+                "fr", "fra", "france", "es", "esp", "spain", "it", "ita", "italy",
+                "ie", "irl", "ireland", "fi", "fin", "finland", "be", "bel", "belgium",
+                "at", "aut", "austria", "pt", "prt", "portugal", "gr", "grc", "greece")     ~ "EUR",
+      xl %in% c("se", "swe", "sweden")                                                      ~ "SEK",
+      xl %in% c("no", "nor", "norway")                                                      ~ "NOK",
+      xl %in% c("dk", "dnk", "denmark")                                                     ~ "DKK",
+      xl %in% c("ch", "che", "switzerland")                                                 ~ "CHF",
+      xl %in% c("jp", "jpn", "japan")                                                       ~ "JPY",
+      xl %in% c("kr", "kor", "south korea", "republic of korea")                            ~ "KRW",
+      xl %in% c("sg", "sgp", "singapore")                                                   ~ "SGD",
+      xl %in% c("hk", "hkg", "hong kong")                                                   ~ "HKD",
+      xl %in% c("cn", "chn", "china")                                                       ~ "CNY",
+      TRUE ~ NA_character_
+    )
+  }
+  
+  # Resolve semicolon/comma-separated countries (e.g. "United Kingdom; Australia" + GBP -> "United Kingdom")
+  resolve_primary_country <- function(ctry_raw, curr_code) {
+    if (is.na(ctry_raw) || !nzchar(stringr::str_squish(ctry_raw))) return(NA_character_)
+    parts <- stringr::str_squish(unlist(stringr::str_split(ctry_raw, "[;,/]")))
+    parts <- parts[nzchar(parts)]
+    if (length(parts) <= 1L) return(parts[1L])
+    if (!is.na(curr_code) && nzchar(curr_code)) {
+      part_currs <- country_to_curr(parts)
+      hits <- parts[!is.na(part_currs) & part_currs == curr_code]
+      if (length(hits) >= 1L) return(hits[1L])
+    }
+    parts[1L]
+  }
+  
+  # Parse structured pricing strings like "2018–19 AUD\r\nNo discount", "2010/2011", "2017 (GBP)", "NR (assumed 2010)"
+  parse_pricing_field <- function(txt) {
+    if (is.na(txt) || !nzchar(stringr::str_squish(txt))) {
+      return(list(year = NA_integer_, curr = NA_character_, assumed = FALSE))
+    }
+    # Use first line when multiline (e.g. "2018-19 AUD\r\n5%") so discount line is ignored
+    first_ln <- stringr::str_squish(stringr::str_split(txt, "[\\r\\n]+")[[1L]][1L])
+    assumed  <- stringr::str_detect(txt, "(?i)assumed|\\*")
+    
+    # Extract embedded currency code if present
+    curr_hit <- stringr::str_extract(
+      first_ln,
+      "(?i)\\b(AUD|USD|GBP|EUR|CAD|NZD|CHF|SEK|NOK|DKK|JPY|KRW|SGD|HKD|CNY|INR|ZAR|BRL|MXN|PLN|CZK|HUF|ILS|TRY)\\b"
+    )
+    if (is.na(curr_hit)) {
+      curr_hit <- dplyr::case_when(
+        stringr::str_detect(first_ln, "£")           ~ "GBP",
+        stringr::str_detect(first_ln, "€")           ~ "EUR",
+        stringr::str_detect(first_ln, "(?i)AU\\$|A\\$") ~ "AUD",
+        stringr::str_detect(first_ln, "(?i)US\\$")   ~ "USD",
+        TRUE                                         ~ NA_character_
+      )
+    }
+    
+    # Check financial year range first (e.g. 2018-19, 2018–19, 2010/2011, 2013-2014) -> end year
+    fy_m <- stringr::str_match(first_ln, "(199\\d|20[0-2]\\d)\\s*[-/\u2013\u2014]\\s*(199\\d|20[0-2]\\d|\\d{2})")
+    yr <- NA_integer_
+    if (!is.na(fy_m[1L, 1L])) {
+      y1 <- as.integer(fy_m[1L, 2L])
+      y2_raw <- fy_m[1L, 3L]
+      y2 <- if (nchar(y2_raw) == 2L) {
+        cand <- as.integer(paste0(substr(as.character(y1), 1L, 2L), y2_raw))
+        if (cand < y1) cand + 100L else cand
+      } else {
+        as.integer(y2_raw)
+      }
+      yr <- if (!is.na(y2) && y2 >= y1 && (y2 - y1) <= 2L) y2 else y1
+    } else {
+      y_str <- stringr::str_extract(first_ln, "(199\\d|20[0-2]\\d)")
+      if (!is.na(y_str)) yr <- as.integer(y_str)
+    }
+    
+    if (!is.na(yr) && (yr < min_valid_year_int || yr > max_valid_year_int)) yr <- NA_integer_
+    list(year = yr, curr = canon_curr(curr_hit), assumed = assumed)
+  }
+  
+  # 1. Base metadata from master_ci_tb
+  ctry_col <- intersect(c("Country", "Study_Country", "Setting_Country"), names(m_tb))[1L]
+  auth_col <- intersect(c("Author_Year", "Citation", "Study_Label"), names(m_tb))[1L]
+  
+  base_tb <- m_tb %>%
+    dplyr::group_by(.data$Paper_id) %>%
+    dplyr::summarise(
+      Author_Year = if (!is.na(auth_col)) first_non_na(.data[[auth_col]]) else NA_character_,
+      Country_Raw = if (!is.na(ctry_col)) first_non_na(.data[[ctry_col]]) else NA_character_,
+      .groups     = "drop"
+    ) %>%
+    dplyr::mutate(
+      Publication_Year = suppressWarnings(as.integer(stringr::str_extract(.data$Author_Year, "(199\\d|20[0-2]\\d)")))
+    )
+  
+  # 2. Extract coded pricing fields from raw_data_ls$summary and raw_data_ls$extended
+  extract_sheet_pricing <- function(df, col_candidates, prefix) {
+    empty_tb <- tibble::tibble(Paper_id = character())
+    empty_tb[[paste0(prefix, "_Raw")]]  <- character()
+    empty_tb[[paste0(prefix, "_Year")]] <- integer()
+    empty_tb[[paste0(prefix, "_Curr")]] <- character()
+    if (is.null(df) || nrow(df) == 0L) return(empty_tb)
+    
+    id_col <- intersect(c("Paper_id", "paper_id", "PAPER_ID"), names(df))[1L]
+    pr_col <- intersect(col_candidates, names(df))[1L]
+    if (is.na(id_col) || is.na(pr_col)) return(empty_tb)
+    
+    sub_tb <- df %>%
+      dplyr::transmute(
+        Paper_id = as.character(.data[[id_col]]),
+        .raw     = as.character(.data[[pr_col]])
+      ) %>%
+      dplyr::filter(!is.na(.data$Paper_id), nzchar(.data$Paper_id)) %>%
+      dplyr::group_by(.data$Paper_id) %>%
+      dplyr::summarise(.raw = first_non_na(.data$.raw), .groups = "drop")
+    
+    parsed_ls <- lapply(sub_tb$.raw, parse_pricing_field)
+    out <- tibble::tibble(Paper_id = sub_tb$Paper_id)
+    out[[paste0(prefix, "_Raw")]]  <- sub_tb$.raw
+    out[[paste0(prefix, "_Year")]] <- vapply(parsed_ls, `[[`, integer(1L), "year")
+    out[[paste0(prefix, "_Curr")]] <- vapply(parsed_ls, `[[`, character(1L), "curr")
+    out
+  }
+  
+  sum_df <- if (is.list(raw_data_ls) && "summary" %in% names(raw_data_ls))  raw_data_ls$summary  else NULL
+  ext_df <- if (is.list(raw_data_ls) && "extended" %in% names(raw_data_ls)) raw_data_ls$extended else NULL
+  
+  sum_pr_tb <- extract_sheet_pricing(
+    sum_df,
+    c("Year of pricing & Discounting", "Year_of_Pricing", "Price_Year", "Costing_Year"),
+    "Sum"
+  )
+  ext_pr_tb <- extract_sheet_pricing(
+    ext_df,
+    c("Year_of_Pricing", "Year of pricing & Discounting", "Price_Year", "Costing_Year"),
+    "Ext"
+  )
+  
+  # 3. Canonicalised native currencies from qa_audit_tb
+  qa_curr_tb <- if (!is.null(he_pipe_ls$qa_audit_tb)) {
+    he_pipe_ls$qa_audit_tb %>%
+      dplyr::mutate(
+        Paper_id = as.character(.data$Paper_id),
+        .qa_curr = canon_curr(dplyr::coalesce(
+          if ("Ext_Cost_Currency" %in% names(.)) as.character(.data$Ext_Cost_Currency) else NA_character_,
+          if ("Ext_CE_Currency" %in% names(.))   as.character(.data$Ext_CE_Currency)   else NA_character_
+        ))
+      ) %>%
+      dplyr::group_by(.data$Paper_id) %>%
+      dplyr::summarise(.qa_curr = first_non_na(.data$.qa_curr), .groups = "drop")
+  } else {
+    tibble::tibble(Paper_id = character(), .qa_curr = character())
+  }
+  
+  # 4. Combine with clear priority + cross-check Summary vs Extended price year
+  out_tb <- base_tb %>%
+    dplyr::left_join(ext_pr_tb, by = "Paper_id") %>%
+    dplyr::left_join(sum_pr_tb, by = "Paper_id") %>%
+    dplyr::left_join(qa_curr_tb, by = "Paper_id") %>%
+    dplyr::mutate(
+      .prelim_curr = dplyr::coalesce(.data$Sum_Curr, .data$Ext_Curr, .data$.qa_curr),
+      Country = mapply(resolve_primary_country, .data$Country_Raw, .data$.prelim_curr, USE.NAMES = FALSE),
+      .ctry_curr = country_to_curr(.data$Country),
+      Source_Currency = canon_curr(dplyr::coalesce(.data$Sum_Curr, .data$Ext_Curr, .data$.qa_curr, .data$.ctry_curr)),
+      Currency_Source = dplyr::case_when(
+        !is.na(.data$Sum_Curr)   ~ "Summary_Pricing_Col",
+        !is.na(.data$Ext_Curr)   ~ "Extended_Pricing_Col",
+        !is.na(.data$.qa_curr)   ~ "Extended_Text",
+        !is.na(.data$.ctry_curr) ~ "Country_Default",
+        TRUE                     ~ "Missing"
+      ),
+      Source_Price_Year = dplyr::coalesce(
+        .data$Ext_Year,
+        .data$Sum_Year,
+        dplyr::if_else(!is.na(.data$Publication_Year), pmax(min_valid_year_int, .data$Publication_Year - as.integer(pub_year_fallback_lag_int)), NA_integer_)
+      ),
+      Price_Year_Source = dplyr::case_when(
+        !is.na(.data$Ext_Year) ~ "Extended_Year_of_Pricing",
+        !is.na(.data$Sum_Year) ~ "Summary_Year_of_Pricing",
+        !is.na(.data$Publication_Year) ~ sprintf("Fallback_Pub_Year_Minus_%d", pub_year_fallback_lag_int),
+        TRUE ~ "Missing"
+      ),
+      Price_Year_Evidence = dplyr::case_when(
+        !is.na(.data$Ext_Year) ~ .data$Ext_Raw,
+        !is.na(.data$Sum_Year) ~ stringr::str_squish(stringr::str_replace_all(.data$Sum_Raw, "[\\r\\n]+", " | ")),
+        TRUE                   ~ .data$Author_Year
+      ),
+      Price_Year_Mismatch_Lgl = !is.na(.data$Ext_Year) & !is.na(.data$Sum_Year) &
+        abs(.data$Ext_Year - .data$Sum_Year) > 0L
+    ) %>%
+    dplyr::select(
+      "Paper_id", "Author_Year", "Publication_Year",
+      "Country", "Country_Raw",
+      "Source_Currency", "Currency_Source",
+      "Source_Price_Year", "Price_Year_Source", "Price_Year_Evidence",
+      "Ext_Year", "Sum_Year", "Price_Year_Mismatch_Lgl"
+    )
+  
+  # 5. Optional manual overrides
+  if (!is.null(manual_overrides_tb) && nrow(manual_overrides_tb) > 0L) {
+    ov <- manual_overrides_tb %>%
+      dplyr::mutate(Paper_id = as.character(.data$Paper_id)) %>%
+      dplyr::distinct(.data$Paper_id, .keep_all = TRUE)
+    
+    out_tb <- out_tb %>%
+      dplyr::left_join(ov %>% dplyr::rename_with(~ paste0(".ov_", .x), -"Paper_id"), by = "Paper_id")
+    
+    if (".ov_Country" %in% names(out_tb)) {
+      out_tb$Country <- dplyr::coalesce(as.character(out_tb$.ov_Country), out_tb$Country)
+    }
+    if (".ov_Source_Currency" %in% names(out_tb)) {
+      has_c <- !is.na(out_tb$.ov_Source_Currency)
+      out_tb$Source_Currency[has_c] <- canon_curr(out_tb$.ov_Source_Currency[has_c])
+      out_tb$Currency_Source[has_c] <- "Manual_Override"
+    }
+    if (".ov_Source_Price_Year" %in% names(out_tb)) {
+      has_y <- !is.na(out_tb$.ov_Source_Price_Year)
+      out_tb$Source_Price_Year[has_y]   <- as.integer(out_tb$.ov_Source_Price_Year[has_y])
+      out_tb$Price_Year_Source[has_y]   <- "Manual_Override"
+      out_tb$Price_Year_Evidence[has_y] <- "Manual_Override"
+    }
+    out_tb <- dplyr::select(out_tb, -dplyr::starts_with(".ov_"))
+  }
+  
+  out_tb
+}
 make_unmatched_ext_audit_tb <- function(master_ci_tb, ext_cost_out_tb) {
   attached_lines_chr <- unique(stats::na.omit(c(
     stringr::str_remove(master_ci_tb$Matched_Cost_Ext_Text, "^\\[[^\\]]+\\]\\s*"),
@@ -6132,7 +9964,240 @@ make_unmatched_ext_audit_tb <- function(master_ci_tb, ext_cost_out_tb) {
       "Ext_Point_Estimate", "Ext_CI_Lower", "Ext_CI_Upper", "Ext_Metric_Text"
     )
 }
+# install.packages("DT")  # run once if not installed
 
+make_visual_compare_dt <- function(
+    visual_compare_tb,
+    page_length_int = 25L,
+    scroll_y_chr = "62vh",
+    include_guide_lgl = TRUE,
+    target_currency_chr = "AUD",
+    target_price_year_int = 2024L
+) {
+  df <- visual_compare_tb %>%
+    dplyr::mutate(
+      QA_Status = dplyr::case_when(
+        stringr::str_detect(dplyr::coalesce(as.character(.data$QA_Flags), ""), "IMPLAUSIBLE") ~ "Implausible",
+        !is.na(.data$QA_Flags) & nzchar(stringr::str_squish(as.character(.data$QA_Flags)))    ~ "Flagged",
+        TRUE                                                                                   ~ "Clean"
+      ),
+      .after = "Outcome_Measure"
+    )
+  
+  factor_cols <- intersect(c(
+    "Paper_id", "Author_Year", "Country", "Perspective", "Time_Horizon", "Outcome_Measure",
+    "QA_Status", "Source_Currency", "Source_Price_Year", "Conversion_Index_Track",
+    "Cost_Point_Source", "Cost_CI_Source", "CE_CI_Source",
+    "Cost_Effectiveness_Status", "Reviewer_Conversion_Status"
+  ), names(df))
+  
+  df <- df %>%
+    dplyr::mutate(dplyr::across(dplyr::all_of(factor_cols), ~ factor(as.character(.x))))
+  
+  id_cols <- c(
+    "Paper_id", "Author_Year", "Perspective", "Time_Horizon", "Outcome_Measure",
+    "QA_Status", "Final_Intervention", "Intervention", "Final_Comparator", "Comparator"
+  )
+  pricing_cols <- c(
+    "Country", "Source_Currency", "Source_Price_Year",
+    "Conversion_Index_Track", "Conversion_Factor_Applied"
+  )
+  cost_cols <- c(
+    "Master_Orig_Cost", "Ext_Matched_Cost", "Cost_Pre_Conversion", "Incremental_Cost",
+    "Cost_CI_Lower_Pre_Conversion", "Cost_CI_Upper_Pre_Conversion", "Cost_CI_Lower", "Cost_CI_Upper",
+    "Cost_Point_Source", "Cost_CI_Source", "Matched_Cost_Ext_Text"
+  )
+  outcome_cols <- c(
+    "Incremental_Outcome", "Ext_Matched_Outcome", "Outcome_CI_Lower", "Outcome_CI_Upper"
+  )
+  ce_cols <- c(
+    "Master_Orig_CE", "Cost_Effectiveness_Value", "Cost_Effectiveness_Status",
+    "CE_CI_Lower_Pre_Conversion", "CE_CI_Upper_Pre_Conversion", "CE_CI_Lower", "CE_CI_Upper",
+    "CE_CI_Source", "Matched_CE_Ext_Text"
+  )
+  qa_cols <- c("Harmonisation_Flag", "Reviewer_Conversion_Status", "QA_Flags")
+  raw_cols <- c(
+    "Raw_Sum_Pricing", "Raw_Ext_Pricing", "Raw_Sum_Costs", "Raw_Sum_Out",
+    "Raw_Sum_CE_2024", "Raw_Ext_Results", "Raw_Ext_ICER"
+  )
+  
+  all_idx <- seq_len(ncol(df)) - 1L
+  make_preset_btn <- function(label, keep_cols) {
+    show_idx <- which(names(df) %in% keep_cols) - 1L
+    hide_idx <- setdiff(all_idx, show_idx)
+    list(extend = "colvisGroup", text = label, show = I(show_idx), hide = I(hide_idx))
+  }
+  
+  long_text_cols <- intersect(c(
+    "Final_Intervention", "Intervention", "Final_Comparator", "Comparator",
+    "Matched_Cost_Ext_Text", "Matched_CE_Ext_Text",
+    "Harmonisation_Flag", "QA_Flags", raw_cols
+  ), names(df))
+  long_text_idx <- which(names(df) %in% long_text_cols) - 1L
+  
+  scroll_cell_js <- DT::JS(
+    "function(data, type, row, meta) {",
+    "  if (type !== 'display' || data === null || data === '') return data;",
+    "  var esc = $('<div>').text(data).html();",
+    "  return '<div style=\"max-height:110px; overflow-y:auto; white-space:normal; min-width:220px; max-width:340px; font-size:12px; line-height:1.35;\">' + esc + '</div>';",
+    "}"
+  )
+  
+  col_defs <- if (length(long_text_idx) > 0L) {
+    list(list(targets = I(long_text_idx), render = scroll_cell_js))
+  } else {
+    list()
+  }
+  
+  dt <- DT::datatable(
+    df,
+    rownames   = FALSE,
+    filter     = "top",
+    extensions = c("Buttons", "ColReorder"),
+    class      = "compact stripe hover cell-border",
+    options    = list(
+      dom             = "Bfrtip",
+      pageLength      = page_length_int,
+      lengthMenu      = list(c(10, 25, 50, 100, -1), c("10", "25", "50", "100", "All")),
+      scrollX         = TRUE,
+      scrollY         = scroll_y_chr,
+      scrollCollapse  = TRUE,
+      searchHighlight = TRUE,
+      colReorder      = TRUE,
+      autoWidth       = TRUE,
+      columnDefs      = col_defs,
+      buttons         = list(
+        "pageLength",
+        list(extend = "colvis", text = "Select Columns"),
+        make_preset_btn("Cost + Raw",    c(id_cols, pricing_cols, cost_cols, "QA_Flags", "Raw_Sum_Pricing", "Raw_Ext_Pricing", "Raw_Sum_Costs", "Raw_Ext_Results")),
+        make_preset_btn("Outcome + Raw", c(id_cols, outcome_cols, "QA_Flags", "Raw_Sum_Out", "Raw_Ext_Results")),
+        make_preset_btn("CE + Raw",      c(id_cols, pricing_cols, ce_cols, "QA_Flags", "Raw_Sum_CE_2024", "Raw_Ext_ICER", "Raw_Ext_Results")),
+        make_preset_btn("QA & Audit",    c(id_cols, pricing_cols, qa_cols, "Master_Orig_Cost", "Incremental_Cost", "Master_Orig_CE", "Cost_Effectiveness_Value")),
+        make_preset_btn("All Columns",   names(df)),
+        list(
+          extend        = "csv",
+          text          = "Export Filtered CSV",
+          filename      = "visual_compare_filtered",
+          exportOptions = list(columns = ":visible", modifier = list(search = "applied"))
+        ),
+        list(
+          extend        = "excel",
+          text          = "Export Filtered Excel",
+          filename      = "visual_compare_filtered",
+          exportOptions = list(columns = ":visible", modifier = list(search = "applied"))
+        )
+      )
+    )
+  )
+  
+  cost_ce_num_cols <- intersect(c(
+    "Master_Orig_Cost", "Ext_Matched_Cost", "Cost_Pre_Conversion", "Incremental_Cost",
+    "Cost_CI_Lower_Pre_Conversion", "Cost_CI_Upper_Pre_Conversion", "Cost_CI_Lower", "Cost_CI_Upper",
+    "Master_Orig_CE", "Cost_Effectiveness_Value",
+    "CE_CI_Lower_Pre_Conversion", "CE_CI_Upper_Pre_Conversion", "CE_CI_Lower", "CE_CI_Upper"
+  ), names(df))
+  
+  if (length(cost_ce_num_cols) > 0L) {
+    dt <- DT::formatRound(dt, columns = cost_ce_num_cols, digits = 2L, mark = ",")
+  }
+  if ("Conversion_Factor_Applied" %in% names(df)) {
+    dt <- DT::formatRound(dt, columns = "Conversion_Factor_Applied", digits = 3L)
+  }
+  
+  dt <- dt %>%
+    DT::formatStyle(
+      "QA_Status",
+      backgroundColor = DT::styleEqual(c("Implausible", "Flagged", "Clean"), c("#f8d7da", "#fff3cd", "#d1e7dd")),
+      fontWeight      = DT::styleEqual(c("Implausible", "Flagged"), c("bold", "bold"))
+    )
+  
+  if ("Reviewer_Conversion_Status" %in% names(df)) {
+    dt <- dt %>%
+      DT::formatStyle(
+        "Reviewer_Conversion_Status",
+        backgroundColor = DT::styleEqual(
+          c("Implausible_Conversion", "Minor_Source_Diff", "Aligned_With_Official"),
+          c("#f8d7da", "#fff3cd", "#d1e7dd")
+        )
+      )
+  }
+  if ("Incremental_Cost" %in% names(df)) {
+    dt <- dt %>% DT::formatStyle("Incremental_Cost", backgroundColor = "#eef6ff", fontWeight = "bold")
+  }
+  if ("Cost_Effectiveness_Value" %in% names(df)) {
+    dt <- dt %>% DT::formatStyle("Cost_Effectiveness_Value", backgroundColor = "#eef6ff", fontWeight = "bold")
+  }
+  
+  if (isTRUE(include_guide_lgl)) {
+    dt <- htmlwidgets::prependContent(
+      dt,
+      make_reviewer_guide_html(
+        visual_compare_tb     = visual_compare_tb,
+        target_currency_chr   = target_currency_chr,
+        target_price_year_int = target_price_year_int
+      )
+    )
+  }
+  
+  dt
+}
+
+make_visual_compare_tb <- function(
+    harm_ls,
+    study_meta_tb,
+    adapted_inputs_ls
+) {
+  collapse_by_paper <- function(df, cols_chr, out_col) {
+    if (is.null(df) || nrow(df) == 0L) {
+      return(tibble::tibble(Paper_id = character(), !!out_col := character()))
+    }
+    present <- intersect(cols_chr, names(df))
+    if (length(present) == 0L || !"Paper_id" %in% names(df)) {
+      return(tibble::tibble(Paper_id = character(), !!out_col := character()))
+    }
+    txt_vec <- apply(df[, present, drop = FALSE], 1L, function(r) {
+      v <- stringr::str_squish(as.character(r))
+      paste(unique(v[!is.na(v) & nzchar(v)]), collapse = " | ")
+    })
+    tibble::tibble(Paper_id = as.character(df$Paper_id), .val = txt_vec) %>%
+      dplyr::filter(!is.na(.data$Paper_id), nzchar(.data$.val)) %>%
+      dplyr::group_by(.data$Paper_id) %>%
+      dplyr::summarise(!!out_col := paste(unique(.data$.val), collapse = "\n---\n"), .groups = "drop")
+  }
+  
+  sum_df <- adapted_inputs_ls$summary
+  ext_df <- adapted_inputs_ls$extended
+  ce_sum_cols <- if (!is.null(sum_df) && exists("get_summary_ce_result_cols", mode = "function")) {
+    get_summary_ce_result_cols(sum_df)
+  } else {
+    character()
+  }
+  
+  raw_joins <- list(
+    collapse_by_paper(sum_df, "Year of pricing & Discounting", "Raw_Sum_Pricing"),
+    collapse_by_paper(ext_df, "Year_of_Pricing",               "Raw_Ext_Pricing"),
+    collapse_by_paper(sum_df, "Raw_Sum_Costs_Col",             "Raw_Sum_Costs"),
+    collapse_by_paper(sum_df, "Raw_Sum_Out_Col",               "Raw_Sum_Out"),
+    collapse_by_paper(sum_df, ce_sum_cols,                     "Raw_Sum_CE_2024"),
+    collapse_by_paper(ext_df, "Results",                       "Raw_Ext_Results"),
+    collapse_by_paper(ext_df, "ICER_Text",                     "Raw_Ext_ICER")
+  )
+  
+  out_tb <- harm_ls$master_ci_tb %>%
+    dplyr::mutate(Paper_id = as.character(.data$Paper_id)) %>%
+    dplyr::left_join(
+      study_meta_tb %>%
+        dplyr::select(dplyr::any_of(c("Paper_id", "Source_Price_Year", "Price_Year_Source"))) %>%
+        dplyr::distinct(.data$Paper_id, .keep_all = TRUE),
+      by = "Paper_id"
+    )
+  
+  for (j_tb in raw_joins) {
+    out_tb <- dplyr::left_join(out_tb, j_tb, by = "Paper_id")
+  }
+  
+  out_tb
+}
 
 make_warning_flagged_candidates_tb <- function(
     master_tb,
@@ -6411,19 +10476,18 @@ transform_master_with_ext_cost_outcome_ci <- function(
   work_tb <- master_tb %>%
     dplyr::mutate(.master_row_id = dplyr::row_number())
   
-  # Standalone-safe guards if upstream CI columns have not been initialized yet
-  for (num_col in c("Cost_CI_Lower", "Cost_CI_Upper", "Outcome_CI_Lower", "Outcome_CI_Upper")) {
+  for (num_col in c("Cost_CI_Lower", "Cost_CI_Upper", "Outcome_CI_Lower", "Outcome_CI_Upper", "CE_CI_Lower", "CE_CI_Upper")) {
     if (!num_col %in% names(work_tb)) work_tb[[num_col]] <- NA_real_
   }
-  for (chr_col in c("Cost_CI_Lower_Status", "Cost_CI_Upper_Status", "Outcome_CI_Lower_Status", "Outcome_CI_Upper_Status")) {
+  for (chr_col in c("Cost_CI_Lower_Status", "Cost_CI_Upper_Status", "Outcome_CI_Lower_Status", "Outcome_CI_Upper_Status", "CE_CI_Lower_Status", "CE_CI_Upper_Status")) {
     if (!chr_col %in% names(work_tb)) work_tb[[chr_col]] <- NA_character_
   }
   
-  # 1. Match Outcome first so newly resolved outcomes inform ICER consistency on Cost
+  # 1. Outcome
   out_m <- make_match_to_ext_bounds(
     m_tb = work_tb,
     ext_sub_tb = dplyr::filter(ext_cost_outcome_tb, .data$Metric_Type == "Incremental_Outcome"),
-    is_outcome_lgl = TRUE,
+    metric_role_chr = "outcome",
     cost_priority_chr = cost_priority_chr,
     tie_policy_chr = tie_policy_chr
   )
@@ -6437,17 +10501,39 @@ transform_master_with_ext_cost_outcome_ci <- function(
       Target_Ext_Intervention = out_m$Matched_Ext_Intervention
     )
   
-  # 2. Match Cost using the enriched Outcome column
+  # 2. Cost
   cost_m <- make_match_to_ext_bounds(
     m_tb = work_for_cost_tb,
     ext_sub_tb = dplyr::filter(ext_cost_outcome_tb, .data$Metric_Type == "Incremental_Cost"),
-    is_outcome_lgl = FALSE,
+    metric_role_chr = "cost",
+    cost_priority_chr = cost_priority_chr,
+    tie_policy_chr = tie_policy_chr
+  )
+  
+  work_for_ce_tb <- work_for_cost_tb %>%
+    dplyr::mutate(
+      Incremental_Cost = dplyr::coalesce(
+        suppressWarnings(as.numeric(.data$Incremental_Cost)),
+        cost_m$Matched_Ext_Point_Estimate
+      ),
+      Target_Ext_Intervention = dplyr::coalesce(
+        out_m$Matched_Ext_Intervention,
+        cost_m$Matched_Ext_Intervention
+      )
+    )
+  
+  # 3. Cost-Effectiveness (ICER / INMB / ROI)
+  ce_m <- make_match_to_ext_bounds(
+    m_tb = work_for_ce_tb,
+    ext_sub_tb = dplyr::filter(ext_cost_outcome_tb, .data$Metric_Type == "Cost_Effectiveness"),
+    metric_role_chr = "ce",
     cost_priority_chr = cost_priority_chr,
     tie_policy_chr = tie_policy_chr
   )
   
   orig_cost_num <- suppressWarnings(as.numeric(work_tb$Incremental_Cost))
   orig_out_num  <- suppressWarnings(as.numeric(work_tb$Incremental_Outcome))
+  orig_ce_num   <- suppressWarnings(as.numeric(work_tb$Cost_Effectiveness_Value))
   
   out_tb <- work_tb %>%
     dplyr::mutate(
@@ -6461,6 +10547,11 @@ transform_master_with_ext_cost_outcome_ci <- function(
         backfill_point_estimates_lgl & !is.na(out_m$Matched_Ext_Point_Estimate) ~ "Extended_Backfill",
         TRUE ~ NA_character_
       ),
+      CE_Point_Source = dplyr::case_when(
+        !is.na(orig_ce_num) | dplyr::coalesce(.data$Cost_Effectiveness_Status, "") %in% c("Dominant", "Dominated") ~ "Master_Original",
+        backfill_point_estimates_lgl & (!is.na(ce_m$Matched_Ext_Point_Estimate) | !is.na(ce_m$Matched_Ext_Point_Status)) ~ "Extended_Backfill",
+        TRUE ~ NA_character_
+      ),
       Cost_CI_Source = dplyr::case_when(
         !is.na(.data$Cost_CI_Lower_Status) | !is.na(.data$Cost_CI_Upper_Status) ~ "Master_Original",
         !is.na(cost_m$Matched_CI_Lower_Status) | !is.na(cost_m$Matched_CI_Upper_Status) ~ "Extended_Backfill",
@@ -6471,10 +10562,18 @@ transform_master_with_ext_cost_outcome_ci <- function(
         !is.na(out_m$Matched_CI_Lower_Status) | !is.na(out_m$Matched_CI_Upper_Status) ~ "Extended_Backfill",
         TRUE ~ NA_character_
       ),
+      CE_CI_Source = dplyr::case_when(
+        !is.na(.data$CE_CI_Lower_Status) | !is.na(.data$CE_CI_Upper_Status) ~ "Master_Original",
+        !is.na(ce_m$Matched_CI_Lower_Status) | !is.na(ce_m$Matched_CI_Upper_Status) ~ "Extended_Backfill",
+        TRUE ~ NA_character_
+      ),
       Master_Orig_Cost    = orig_cost_num,
       Ext_Matched_Cost    = cost_m$Matched_Ext_Point_Estimate,
       Master_Orig_Outcome = orig_out_num,
       Ext_Matched_Outcome = out_m$Matched_Ext_Point_Estimate,
+      Master_Orig_CE      = orig_ce_num,
+      Ext_Matched_CE      = ce_m$Matched_Ext_Point_Estimate,
+      
       Incremental_Cost = if (backfill_point_estimates_lgl) {
         dplyr::coalesce(orig_cost_num, cost_m$Matched_Ext_Point_Estimate)
       } else {
@@ -6485,18 +10584,33 @@ transform_master_with_ext_cost_outcome_ci <- function(
       } else {
         orig_out_num
       },
+      Cost_Effectiveness_Value = if (backfill_point_estimates_lgl) {
+        dplyr::coalesce(orig_ce_num, ce_m$Matched_Ext_Point_Estimate)
+      } else {
+        orig_ce_num
+      },
+      
       Cost_CI_Lower = dplyr::coalesce(.data$Cost_CI_Lower, cost_m$Matched_CI_Lower),
       Cost_CI_Upper = dplyr::coalesce(.data$Cost_CI_Upper, cost_m$Matched_CI_Upper),
       Cost_CI_Lower_Status = dplyr::coalesce(.data$Cost_CI_Lower_Status, cost_m$Matched_CI_Lower_Status),
       Cost_CI_Upper_Status = dplyr::coalesce(.data$Cost_CI_Upper_Status, cost_m$Matched_CI_Upper_Status),
+      
       Outcome_CI_Lower = dplyr::coalesce(.data$Outcome_CI_Lower, out_m$Matched_CI_Lower),
       Outcome_CI_Upper = dplyr::coalesce(.data$Outcome_CI_Upper, out_m$Matched_CI_Upper),
       Outcome_CI_Lower_Status = dplyr::coalesce(.data$Outcome_CI_Lower_Status, out_m$Matched_CI_Lower_Status),
       Outcome_CI_Upper_Status = dplyr::coalesce(.data$Outcome_CI_Upper_Status, out_m$Matched_CI_Upper_Status),
+      
+      CE_CI_Lower = dplyr::coalesce(.data$CE_CI_Lower, ce_m$Matched_CI_Lower),
+      CE_CI_Upper = dplyr::coalesce(.data$CE_CI_Upper, ce_m$Matched_CI_Upper),
+      CE_CI_Lower_Status = dplyr::coalesce(.data$CE_CI_Lower_Status, ce_m$Matched_CI_Lower_Status),
+      CE_CI_Upper_Status = dplyr::coalesce(.data$CE_CI_Upper_Status, ce_m$Matched_CI_Upper_Status),
+      
       Cost_Match_Confidence    = cost_m$Match_Confidence,
       Outcome_Match_Confidence = out_m$Match_Confidence,
+      CE_Match_Confidence      = ce_m$Match_Confidence,
       Matched_Cost_Ext_Text    = cost_m$Matched_Ext_Line,
-      Matched_Outcome_Ext_Text = out_m$Matched_Ext_Line
+      Matched_Outcome_Ext_Text = out_m$Matched_Ext_Line,
+      Matched_CE_Ext_Text      = ce_m$Matched_Ext_Line
     ) %>%
     dplyr::select(-".master_row_id")
   
@@ -11267,6 +15381,48 @@ transform_with_he_qa_overrides <- function(master_ci_tb, overrides_tb) {
   
   out_tb
 }
+update_input_data_ls <- function(
+    raw_data_ls,
+    schema_report_tb,
+    custom_renames_ls = list()
+) {
+  out_ls <- raw_data_ls
+  
+  for (sheet_nm in unique(schema_report_tb$Sheet)) {
+    if (is.null(out_ls[[sheet_nm]])) next
+    df <- tibble::as_tibble(out_ls[[sheet_nm]])
+    
+    # Apply explicit user overrides for a new data cut first
+    if (!is.null(custom_renames_ls[[sheet_nm]])) {
+      ren_map <- custom_renames_ls[[sheet_nm]] # named vec: c(Canonical = "New_Raw_Col")
+      ren_map <- ren_map[ren_map %in% names(df)]
+      if (length(ren_map) > 0L) df <- dplyr::rename(df, !!!ren_map)
+    }
+    
+    # Apply contract alias mappings where canonical name doesn't already exist
+    sub_rep <- schema_report_tb %>%
+      dplyr::filter(.data$Sheet == sheet_nm, .data$Status == "Mapped_Alias")
+    for (k in seq_len(nrow(sub_rep))) {
+      old_nm <- sub_rep$Matched_Col[k]
+      new_nm <- sub_rep$Canonical[k]
+      if (old_nm %in% names(df) && !(new_nm %in% names(df))) {
+        df[[new_nm]] <- df[[old_nm]]
+      }
+    }
+    
+    # Standardize Paper_id type immediately
+    if ("Paper_id" %in% names(df)) {
+      df$Paper_id <- stringr::str_squish(as.character(df$Paper_id))
+    }
+    if (sheet_nm == "extended" && "Paper_id" %in% names(df) && !"paper_id" %in% names(df)) {
+      df$paper_id <- df$Paper_id # backwards compatibility for make_paper_metadata_tb()
+    }
+    
+    out_ls[[sheet_nm]] <- df
+  }
+  
+  out_ls
+}
 update_to_normalized_list <- function(
     patterns_ls
 ) {
@@ -11343,6 +15499,67 @@ validate_has_explicit_comparison <- function(
     comparison_pattern_chr
   )
   
+}
+validate_input_schema <- function(
+    raw_data_ls,
+    contract_ls = make_he_input_contract_ls(),
+    strict_lgl = TRUE
+) {
+  norm_nm <- function(x) stringr::str_squish(stringr::str_to_lower(x))
+  
+  report_ls <- purrr::imap(contract_ls, function(spec_tb, sheet_nm) {
+    df <- raw_data_ls[[sheet_nm]]
+    if (is.null(df)) {
+      return(dplyr::mutate(spec_tb, Sheet = sheet_nm, Matched_Col = NA_character_, Status = "Missing_Sheet"))
+    }
+    raw_cols  <- names(df)
+    raw_norm  <- norm_nm(raw_cols)
+    
+    purrr::pmap_dfr(spec_tb, function(canonical, required, aliases) {
+      hit_idx <- match(norm_nm(aliases), raw_norm)
+      hit_idx <- hit_idx[!is.na(hit_idx)]
+      matched <- if (length(hit_idx) > 0L) raw_cols[hit_idx[1L]] else NA_character_
+      
+      status <- dplyr::case_when(
+        !is.na(matched) & matched == canonical ~ "Exact_Match",
+        !is.na(matched)                        ~ "Mapped_Alias",
+        required                               ~ "MISSING_REQUIRED",
+        TRUE                                   ~ "Missing_Optional"
+      )
+      tibble::tibble(
+        Sheet       = sheet_nm,
+        Canonical   = canonical,
+        Required    = required,
+        Matched_Col = matched,
+        Status      = status
+      )
+    })
+  })
+  
+  report_tb <- dplyr::bind_rows(report_ls)
+  
+  # Also check that summary has at least one detectable CE result column
+  if (!is.null(raw_data_ls$summary) && exists("get_summary_ce_result_cols", mode = "function")) {
+    ce_cols <- get_summary_ce_result_cols(raw_data_ls$summary)
+    report_tb <- dplyr::bind_rows(
+      report_tb,
+      tibble::tibble(
+        Sheet       = "summary",
+        Canonical   = "<CE_Result_Cols>",
+        Required    = TRUE,
+        Matched_Col = if (length(ce_cols) > 0L) paste(ce_cols, collapse = "; ") else NA_character_,
+        Status      = if (length(ce_cols) > 0L) "Detected" else "MISSING_REQUIRED"
+      )
+    )
+  }
+  
+  n_missing_req <- sum(report_tb$Status %in% c("MISSING_REQUIRED", "Missing_Sheet"))
+  if (isTRUE(strict_lgl) && n_missing_req > 0L) {
+    print(dplyr::filter(report_tb, .data$Status %in% c("MISSING_REQUIRED", "Missing_Sheet")))
+    stop(sprintf("Input schema check failed: %d required field(s) missing.", n_missing_req), call. = FALSE)
+  }
+  
+  report_tb
 }
 validate_is_cost_ratio <- function(
     text_chr
@@ -11489,6 +15706,20 @@ validate_no_self_loop_comparisons <- function(
   )
   
 }
+
+# Backwards-compatible wrapper for existing AUD-pilot code
+validate_non_aud_currency <- function(curr_code_chr) {
+  validate_non_target_currency(curr_code_chr, target_currency_chr = "AUD")
+}
+
+validate_non_target_currency <- function(curr_code_chr, target_currency_chr = "AUD") {
+  canon <- get_canonical_currency_chr(curr_code_chr)
+  !is.na(canon) & canon != target_currency_chr
+}
+
+
+
+
 validate_paper_statistic_blocks <- function(
     final_normalized_tb,
     target_values_chr = c(
@@ -11618,4 +15849,37 @@ validate_result_entity_grammar <- function(
     
   )
   
+}
+write_visual_compare_html <- function(
+    visual_compare_tb,
+    file_path_chr = "visual_compare_interactive.html",
+    target_currency_chr = "AUD",
+    target_price_year_int = 2024L,
+    open_browser_lgl = TRUE
+) {
+  vc_dt <- make_visual_compare_dt(
+    visual_compare_tb     = visual_compare_tb,
+    include_guide_lgl     = TRUE,
+    target_currency_chr   = target_currency_chr,
+    target_price_year_int = target_price_year_int
+  )
+  
+  out_dir <- dirname(file_path_chr)
+  if (!dir.exists(out_dir)) dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  
+  # Save inside target directory so pandoc self-contained bundling works cleanly on nested paths
+  old_wd <- setwd(out_dir)
+  on.exit(setwd(old_wd), add = TRUE)
+  
+  htmlwidgets::saveWidget(
+    widget        = vc_dt,
+    file          = basename(file_path_chr),
+    selfcontained = TRUE,
+    title         = sprintf("HE Extraction & Harmonisation Visual QA (%d %s)", target_price_year_int, target_currency_chr)
+  )
+  
+  full_path <- normalizePath(basename(file_path_chr), mustWork = FALSE)
+  message("Saved standalone interactive QA report to: ", full_path)
+  if (isTRUE(open_browser_lgl)) utils::browseURL(full_path)
+  invisible(full_path)
 }

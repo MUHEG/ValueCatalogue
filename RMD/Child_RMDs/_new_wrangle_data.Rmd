@@ -1,120 +1,174 @@
 
 ```{r}
-pilot_overrides_tb <- tibble::tribble(
-  ~Paper_id, ~Perspective, ~Time_Horizon, ~Outcome_Measure, ~Final_Intervention,                           ~Field_Name,            ~Override_Value, ~Audit_Note,
-  # Paper 432: reporting_master_tb swapped costs & CIs between Dominated and Dominant comparisons
-  "432",     "Healthcare", NA,            "QALY",           "Psychoeducation",                             "Incremental_Cost",     "7798",          "Master swapped -94 and +7798; Dominated arm is +A$7,798 in extended",
-  "432",     "Healthcare", NA,            "QALY",           "Psychoeducation",                             "Cost_CI_Lower",        "-2303",         "Paired lower bound from extended Group 2",
-  "432",     "Healthcare", NA,            "QALY",           "Psychoeducation",                             "Cost_CI_Upper",        "17900",         "Paired upper bound from extended Group 2",
-  "432",     "Healthcare", NA,            "QALY",           "Psychoeducation",                             "Cost_Point_Source",    "QA_Override",   "Confirmed against extended Group 2",
-
-  "432",     "Healthcare", NA,            "MADRS",          "Psychoeducation + CBT",                       "Incremental_Cost",     "-94",           "Master swapped -94 and +7798; Dominant arm is -A$94 in extended",
-  "432",     "Healthcare", NA,            "MADRS",          "Psychoeducation + CBT",                       "Cost_CI_Lower",        "-9422",         "Paired lower bound from extended Group 3",
-  "432",     "Healthcare", NA,            "MADRS",          "Psychoeducation + CBT",                       "Cost_CI_Upper",        "9235",          "Paired upper bound from extended Group 3",
-  "432",     "Healthcare", NA,            "MADRS",          "Psychoeducation + CBT",                       "Cost_Point_Source",    "QA_Override",   "Confirmed against extended Group 3",
-
-  "432",     "Healthcare", NA,            "QALY",           "Psychoeducation + CBT",                       "Incremental_Cost",     "-94",           "Master swapped -94 and +7798; Dominant arm is -A$94 in extended",
-  "432",     "Healthcare", NA,            "QALY",           "Psychoeducation + CBT",                       "Cost_CI_Lower",        "-9422",         "Paired lower bound from extended Group 3",
-  "432",     "Healthcare", NA,            "QALY",           "Psychoeducation + CBT",                       "Cost_CI_Upper",        "9235",          "Paired upper bound from extended Group 3",
-  "432",     "Healthcare", NA,            "QALY",           "Psychoeducation + CBT",                       "Cost_Point_Source",    "QA_Override",   "Confirmed against extended Group 3",
-
-  # Paper 438: Dominant row had +3,504,968 in master vs -2,783,302 in extended
-  "438",     "Healthcare", NA,            "DALY",           "FBT",                                         "Incremental_Cost",     "-2783302",      "Master value 3,504,968 contradicted Dominant status; extended is -A$2,783,302",
-  "438",     "Healthcare", NA,            "DALY",           "FBT",                                         "Cost_Point_Source",    "QA_Override",   "Confirmed against extended FBT cost",
-
-  # Paper 462: Master duplicated Healthcare PSP (0.504) onto Societal row (0.489)
-  "462",     "Societal",   NA,            "PSP",            "contains:moderated online social therapy",    "Incremental_Outcome",  "0.489",         "Master duplicated Healthcare 0.504 onto Societal row; extended Societal is 0.489",
-  "462",     "Societal",   NA,            "PSP",            "contains:moderated online social therapy",    "Outcome_Point_Source", "QA_Override",   "Confirmed against extended Societal PSP",
-
-  # Paper 660: Cost savings of A$46.0M stored with positive sign in master
-  "660",     "Societal",   NA,            "QALY",           "contains:Psychotherapy: CBT",                 "Incremental_Cost",     "-46000000",     "Cost savings A$46.0M (Dominant) stored as positive in master",
-  "660",     "Societal",   NA,            "QALY",           "contains:Psychotherapy: CBT",                 "Cost_Point_Source",    "QA_Override",   "Confirmed against extended Cost savings A$46.0M",
-  "660",     "Societal",   NA,            NA,              "contains:Psychotherapy: CBT",                 "Incremental_Cost",     "-46000000",     "Cost savings A$46.0M (Dominant) stored as positive in master",
-  "660",     "Societal",   NA,            NA,              "contains:Psychotherapy: CBT",                 "Cost_Point_Source",    "QA_Override",   "Confirmed against extended Cost savings A$46.0M"
-)
-```
-```{r}
-pilot_overrides_tb <- dplyr::bind_rows(
-  pilot_overrides_tb,
-  tibble::tribble(
-    ~Paper_id, ~Perspective, ~Time_Horizon, ~Outcome_Measure, ~Final_Intervention, ~Field_Name,        ~Override_Value, ~Audit_Note,
-    "438",     "Healthcare", NA,            "DALY",           "AFT",               "Incremental_Cost", "3504968",       "Master had FBT-vs-nil cost (721,666); extended AFT-vs-nil is +A$3,504,968",
-    "438",     "Healthcare", NA,            "DALY",           "AFT",               "Cost_Point_Source","QA_Override",   "Confirmed against extended AFT cost"
-  )
-)
-```
-
-
-```{r}
-write.csv(pilot_overrides_tb, file = paste0(path_to_output_1L_chr,"/pilot_overrides.csv"),
-          row.names = F)
-```
-
-
-```{r}
-he_pipe_ls <- make_batched_extraction_ls(    
+he_pipe_ls <- make_batched_extraction_ls(
   master_tb                    = reporting_master_tb,
   extended_tb                  = raw_data_ls$extended,
-  overrides_csv_chr = paste0(path_to_output_1L_chr,"/pilot_overrides.csv"),
-  out_dir_chr = paste0(path_to_output_1L_chr,"/pilot"), 
+  summary_tb                   = raw_data_ls$summary,
+  overrides_csv_chr            = paste0(path_to_output_1L_chr, "/pilot_overrides.csv"),
+  out_dir_chr                  = paste0(path_to_output_1L_chr, "/pilot"),
   cost_priority_chr            = "total_first",
   backfill_point_estimates_lgl = TRUE,
   tie_policy_chr               = "flag_and_leave_na"
-  )
-```
-
-
-
-
-```{r}
-he_pipe_ls <- make_extraction_results_ls(
-  master_tb                    = reporting_master_tb,
-  extended_tb                  = raw_data_ls$extended,
-  cost_priority_chr            = "total_first",
-  backfill_point_estimates_lgl = TRUE,
-  tie_policy_chr               = "flag_and_leave_na",
-  overrides_tb                 = pilot_overrides_tb
 )
 ```
 
 ```{r}
-# 1. Automated QA flag counts across all 83 rows
+he_pipe_ls$kpi_tb
+```
+
+```{r}
 he_pipe_ls$qa_summary_tb
 ```
+
 ```{r}
-# 2. Inspect any flagged rows (including any ambiguous ties)
-he_pipe_ls$qa_audit_tb %>%
-  dplyr::filter(!is.na(.data$QA_Flags)) %>%
-  dplyr::select(
-    "Paper_id", "QA_Flags", "Perspective", "Time_Horizon", "Outcome_Measure",
-    "Final_Intervention", "Final_Comparator",
-    "Master_Orig_Cost", "Ext_Matched_Cost", "Incremental_Cost",
-    "Cost_CI_Lower", "Cost_CI_Upper", "Matched_Cost_Ext_Text",
-    "Incremental_Outcome", "Outcome_CI_Lower", "Outcome_CI_Upper",
-    "Matched_Outcome_Ext_Text", "Final_Result_Text"
-  ) %>%
-  print(n = Inf, width = Inf)
+dplyr::glimpse(he_pipe_ls$visual_review_tb)
 ```
+
 ```{r}
-# 3. Check how many Unresolved_Multi_Unit rows recovered point estimates & CIs
-he_pipe_ls$master_ci_tb %>%
-  dplyr::filter(.data$Paper_id %in% c("431", "432", "433", "435", "439", "449")) %>%
-  dplyr::select(
-    "Paper_id", "Perspective", "Time_Horizon", "Outcome_Measure",
-    "Incremental_Cost", "Cost_CI_Lower", "Cost_CI_Upper", "Cost_Point_Source",
-    "Incremental_Outcome", "Outcome_CI_Lower", "Outcome_CI_Upper", "Outcome_Point_Source"
-  ) %>%
-  print(n = Inf, width = Inf)
+aud_audit_ls <- make_currency_audit_ls(he_pipe_ls)
 ```
+
 ```{r}
-unmatched_ext_tb <- make_unmatched_ext_audit_tb(
-  master_ci_tb    = he_pipe_ls$master_ci_tb,
-  ext_cost_out_tb = he_pipe_ls$ext_cost_out_tb
+print(aud_audit_ls$non_aud_currency_tb, n = Inf, width = Inf)
+print(aud_audit_ls$cost_disagree_tb, n = Inf, width = Inf)
+```
+
+```{r}
+extra_cols <- setdiff(
+  intersect(
+    c("Matched_Cost_Ext_Text", "Matched_Outcome_Ext_Text", "Matched_CE_Ext_Text"),
+    names(he_pipe_ls$master_ci_tb)
+  ),
+  names(he_pipe_ls$qa_audit_tb)
 )
 
+qa_view_tb <- he_pipe_ls$qa_audit_tb %>%
+  dplyr::mutate(.master_row_id = dplyr::row_number())
+
+if (length(extra_cols) > 0L) {
+  qa_view_tb <- qa_view_tb %>%
+    dplyr::left_join(
+      he_pipe_ls$master_ci_tb %>%
+        dplyr::mutate(.master_row_id = dplyr::row_number()) %>%
+        dplyr::select(".master_row_id", dplyr::all_of(extra_cols)),
+      by = ".master_row_id"
+    )
+}
+
+
+```
+
+```{r}
+qa_view_tb %>%
+  dplyr::filter(!is.na(.data$QA_Flags) & nzchar(.data$QA_Flags)) %>%
+  dplyr::select(
+    dplyr::any_of(c(
+      "Paper_id", "Perspective", "Time_Horizon", "Outcome_Measure",
+      "QA_Flags",
+      "Matched_Cost_Ext_Text", "Matched_Outcome_Ext_Text", "Matched_CE_Ext_Text"
+    ))
+  ) %>%
+  print(n = Inf, width = Inf)
+```
+
+```{r}
+infl_audit_ls <- make_inflation_audit_ls(he_pipe_ls)
+```
+
+```{r}
+# 1. High-level counts: did reviewers adjust both Pt & CI, or Pt only?
+print(infl_audit_ls$status_counts_tb, n = Inf)
+
+# 2. Paper-by-paper CPI ratios (Point vs CI)
+print(infl_audit_ls$paper_summary_tb, n = Inf, width = Inf)
+
+# 3. Inspect any partial adjustments, backfill risks, or asymmetric CI ratios
+infl_audit_ls$detail_tb %>%
+  dplyr::filter(.data$Inflation_Status %in% c(
+    "Point_Adjusted_CI_Unadjusted",
+    "Backfill_Mismatch_Risk",
+    "Adjusted_But_CI_Ratio_Differs",
+    "Point_Unadjusted_CI_Differs",
+    "Both_Pt_and_CI_Adjusted"
+  )) %>%
+  dplyr::select(
+    "Paper_id", "Metric", "Perspective", "CI_Source",
+    "Master_Pt", "Ext_Pt", "Pt_Ratio",
+    "CI_Lo_Ratio", "CI_Hi_Ratio", "Effective_CI_Ratio",
+    "Inflation_Status"
+  ) %>%
+  print(n = Inf, width = Inf)
+```
+
+```{r}
+he_cpi_ls <- make_cpi_harmonised_ls(he_pipe_ls)
+```
+
+```{r}
+print(he_cpi_ls$cpi_paper_factors_tb, n = Inf, width = Inf)
+print(he_cpi_ls$cpi_changes_tb, n = Inf, width = Inf)
+print(he_cpi_ls$cpi_skipped_tb, n = Inf, width = Inf)
+```
+
+```{r}
+macro_index_tb <- make_macro_index_tb(
+  start_year_int = 1995L,
+  cache_path_chr = paste0(path_to_output_1L_chr,"/macro_index_2024_snapshot.rds")
+)
 ```
 ```{r}
-unmatched_ext_tb %>%
+study_meta_tb <- make_study_meta_tb(
+  he_pipe_ls            = he_pipe_ls,
+  raw_data_ls           = raw_data_ls,
+  target_price_year_int = 2024L
+)
+```
+
+```{r}
+# 1. Verify all 36 papers now resolve from coded pricing columns (and check any Summary vs Extended year diffs)
+study_meta_tb %>% dplyr::count(.data$Price_Year_Source, sort = TRUE)
+study_meta_tb %>% dplyr::filter(.data$Price_Year_Mismatch_Lgl) %>% print(width = Inf)
+```
+
+
+
+```{r}
+# 2. Rebuild conversion factors and re-run harmonisation + audit
+paper_conv_tb <- make_paper_conversion_tb(
+  study_meta_tb         = study_meta_tb,
+  macro_index_tb        = macro_index_tb,
+  target_country_chr    = "Australia",
+  target_currency_chr   = "AUD",
+  target_price_year_int = 2024L
+)
+```
+
+```{r}
+# Preserve reviewer conversions, audit plausibility, and harmonise unconverted rows
+he_harm_ls <- make_ppp_cpi_harmonised_ls(
+  he_pipe_ls                        = he_pipe_ls,
+  paper_conversion_tb               = paper_conv_tb,
+  target_currency_chr               = "AUD",
+  target_price_year_int             = 2024L,
+  preserve_reviewer_conversions_lgl = TRUE
+)
+```
+
+```{r}
+# 3. Inspect remaining flagged reviewer conversions (should drop dramatically from 19!)
+he_harm_ls$conversion_audit_tb %>%
+  dplyr::filter(.data$Audit_Status %in% c("Implausible_Conversion", "Minor_Source_Diff")) %>%
+  print(n = Inf, width = Inf)
+```
+```{r}
+he_harm_ls$master_ci_tb %>%
+  dplyr::filter(.data$Paper_id %in% c("431", "435", "438", "449", "467", "504")) %>%
+  dplyr::select(dplyr::any_of(c(
+    "Paper_id", "Perspective", "Time_Horizon", "Outcome_Measure",
+    "Master_Orig_Cost", "Ext_Matched_Cost", "Incremental_Outcome", "Ext_Matched_Outcome",
+    "Master_Orig_CE", "Matched_CE_Ext_Text", "Matched_Cost_Ext_Text",
+    "Reviewer_Conversion_Status", "QA_Flags"
+  ))) %>%
   print(n = Inf, width = Inf)
 ```
 

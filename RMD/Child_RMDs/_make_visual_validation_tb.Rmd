@@ -1,0 +1,65 @@
+```{r}
+# Collapse raw source sheets to 1 reference row per Paper_id for clean side-by-side viewing
+raw_sum_ref_tb <- raw_data_ls$summary %>%
+  dplyr::mutate(Paper_id = as.character(.data$Paper_id)) %>%
+  dplyr::group_by(.data$Paper_id) %>%
+  dplyr::summarise(
+    Raw_Sum_Pricing = paste(unique(stats::na.omit(stringr::str_squish(.data$`Year of pricing & Discounting`))), collapse = " || "),
+    Raw_Sum_Costs   = paste(unique(stats::na.omit(stringr::str_squish(.data$Costs))), collapse = " || "),
+    Raw_Sum_Out     = paste(unique(stats::na.omit(stringr::str_squish(.data$Outcomes))), collapse = " || "),
+    Raw_Sum_CE_2024 = paste(unique(stats::na.omit(stringr::str_squish(.data$`Cost-effectiveness outcomes (in 2024 AUD)`))), collapse = " || "),
+    .groups         = "drop"
+  )
+
+raw_ext_ref_tb <- raw_data_ls$extended %>%
+  dplyr::mutate(Paper_id = as.character(.data$paper_id)) %>%
+  dplyr::group_by(.data$Paper_id) %>%
+  dplyr::summarise(
+    Raw_Ext_Pricing = paste(unique(stats::na.omit(stringr::str_squish(.data$Year_of_Pricing))), collapse = " || "),
+    Raw_Ext_Results = paste(unique(stats::na.omit(stringr::str_squish(.data$Results))), collapse = " || "),
+    Raw_Ext_ICER    = paste(unique(stats::na.omit(stringr::str_squish(.data$`ICER/ROI/BCR`))), collapse = " || "),
+    .groups         = "drop"
+  )
+
+visual_compare_tb <- he_harm_ls$master_ci_tb %>%
+  dplyr::left_join(
+    dplyr::select(study_meta_tb, "Paper_id", "Source_Price_Year", "Price_Year_Source"),
+    by = "Paper_id"
+  ) %>%
+  dplyr::left_join(raw_sum_ref_tb, by = "Paper_id") %>%
+  dplyr::left_join(raw_ext_ref_tb, by = "Paper_id") %>%
+  dplyr::select(dplyr::any_of(c(
+    # 1. Identity & Pricing
+    "Paper_id", "Author_Year", "Country", "Perspective", "Time_Horizon", "Outcome_Measure",
+    "Final_Intervention", "Intervention", "Final_Comparator", "Comparator",
+    "Source_Currency", "Source_Price_Year", "Conversion_Index_Track", "Conversion_Factor_Applied",
+    # 2. Cost: Pre vs Final vs Matched Snippet
+    "Master_Orig_Cost", "Ext_Matched_Cost", "Cost_Pre_Conversion", "Incremental_Cost",
+    "Cost_CI_Lower_Pre_Conversion", "Cost_CI_Upper_Pre_Conversion", "Cost_CI_Lower", "Cost_CI_Upper",
+    "Cost_Point_Source", "Cost_CI_Source", "Matched_Cost_Ext_Text",
+    # 3. Outcome
+    "Incremental_Outcome", "Ext_Matched_Outcome", "Outcome_CI_Lower", "Outcome_CI_Upper",
+    # 4. CE: Pre vs Final vs Matched Snippet
+    "Master_Orig_CE", "Cost_Effectiveness_Value", "Cost_Effectiveness_Status",
+    "CE_CI_Lower_Pre_Conversion", "CE_CI_Upper_Pre_Conversion", "CE_CI_Lower", "CE_CI_Upper",
+    "CE_CI_Source", "Matched_CE_Ext_Text",
+    # 5. QA & Harmonisation Flags
+    "Harmonisation_Flag", "Reviewer_Conversion_Status", "QA_Flags",
+    # 6. Raw Ground-Truth Source Text
+    "Raw_Sum_Pricing", "Raw_Ext_Pricing", "Raw_Sum_Costs", "Raw_Sum_Out",
+    "Raw_Sum_CE_2024", "Raw_Ext_Results", "Raw_Ext_ICER"
+  ))) %>%
+  dplyr::arrange(suppressWarnings(as.integer(.data$Paper_id)), .data$Perspective, .data$Outcome_Measure)
+```
+
+```{r}
+write_visual_compare_html(
+  visual_compare_tb     = visual_compare_tb,
+  file_path_chr         = paste0(path_to_output_1L_chr,"/visual_compare_interactive.html"),
+  target_currency_chr   = "AUD",
+  target_price_year_int = 2024L,
+  open_browser_lgl      = TRUE
+)
+```
+
+
