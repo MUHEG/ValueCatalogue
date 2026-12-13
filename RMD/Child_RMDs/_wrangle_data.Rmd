@@ -1,0 +1,148 @@
+
+
+```{r}
+# 1. Check sheet names and test schema contract (non-strict so you see the full diff)
+names(raw_data_ls)
+```
+
+```{r}
+schema_check_tb <- validate_input_schema(
+  raw_data_ls          = raw_data_ls,
+  extraction_scope_chr = "full",
+  strict_lgl           = FALSE
+)
+```
+
+```{r}
+print(schema_check_tb, n = Inf)
+```
+
+```{r}
+# Corpus-v1 config (holds the corpus-specific grammar IDs & Gate 1 override cleanly out of code)
+# 1. Re-run full pipeline saving WB/OECD cache to your chosen directory
+config_ls <- make_he_pipeline_config_ls(
+  extraction_scope_chr = "full",
+  macro_cache_path_chr = paste0(path_to_output_1L_chr,"/macro_index_2024_snapshot.rds"),
+  stage1_ontology_ls   = make_stage1_ontology_ls(
+    outcome_grammar_paper_ids_ls = list(
+      Embedded_CE_Tuple      = c("551"),
+      Clinical_Outcome_Table = c("538"),
+      ICER_Only              = c("440"),
+      Narrative              = c("543", "598"),
+      Non_Standard_Outcome   = c("571")
+    )
+  ),
+  ce_source_overrides_tb = tibble::tribble(
+    ~Paper_id, ~Perspective,  ~Time_Horizon, ~Final_Intervention, ~Final_Comparator, ~Chosen_Source,
+    "431",     NA_character_, "1-year",      NA_character_,       NA_character_,     "extended"
+  )
+)
+```
+
+```{r}
+pipe_ls <- make_he_pipeline_results_ls(
+  raw_data_ls          = raw_data_ls,
+  assemble_master_fn   = make_stage1_master_ls,
+  config_ls            = config_ls,
+  stop_after_stage_chr = "stage5_export",
+  html_out_path_chr    = "outputs/visual_compare_interactive.html"
+)
+```
+
+
+```{r}
+list.files(config_ls$macro_cache_dir_chr)
+```
+
+```{r}
+# 1. Smoke-test "ce_only" mode (with optional Quality, Costs, Outcomes, Results omitted)
+ce_only_pipe_ls <- make_he_pipeline_results_ls(
+  raw_data_ls = list(
+    summary  = dplyr::select(raw_data_ls$summary, -dplyr::any_of(c("Costs", "Outcomes", "Quality"))),
+    extended = dplyr::select(raw_data_ls$extended, -dplyr::any_of(c("Results", "ICER/ROI/BCR")))
+  ),
+  assemble_master_fn   = make_stage1_master_ls,
+  config_ls            = make_he_pipeline_config_ls(
+    extraction_scope_chr = "ce_only",
+    macro_cache_path_chr = paste0(path_to_output_1L_chr, "/macro_index_2024_snapshot.rds")
+  ),
+  stop_after_stage_chr = "stage4_harmonise"
+)
+```
+
+```{r}
+print(ce_only_pipe_ls$stage4_ls$kpi_tb, width = Inf)
+```
+
+```{r}
+# 3. Audit environment for superseded functions ready to retire
+unused_fn_audit_tb <- make_unused_fn_audit_tb(
+  entry_fns_chr = c(
+    "make_he_pipeline_results_ls",
+    "make_he_pipeline_config_ls",
+    "make_stage1_master_ls",
+    "get_he_overrides_ls",
+    "write_he_review_gate_files",
+    "make_unused_fn_audit_tb"
+  )
+)
+```
+
+```{r}
+print(dplyr::count(unused_fn_audit_tb, .data$Status))
+print(dplyr::filter(unused_fn_audit_tb, .data$Status == "Unused_Candidate"), n = Inf)
+```
+
+
+```{r}
+r_path_chr <- if (file.exists("R/functions.R")) "R/functions.R" else "ValueCatalogue/R/functions.R"
+
+retire_map_tb <- make_unused_fn_audit_tb(r_file_chr = r_path_chr) %>%
+  dplyr::filter(.data$Status == "Unused_Candidate") %>%
+  dplyr::arrange(dplyr::desc(.data$Line_Start))
+```
+
+```{r}
+print(retire_map_tb, n = Inf)
+```
+
+
+
+```{r}
+# Inspect Gate 1 results
+# nrow(pipe_ls$stage1_ls$master_tb)
+# print(pipe_ls$review_gates$gate1_ontology_and_grain$validation_tb)
+```
+
+```{r}
+# 1. Execute full pipeline (Stages 0 -> 5)
+# pipe_ls <- make_he_pipeline_results_ls(
+#   raw_data_ls          = raw_data_ls,
+#   assemble_master_fn   = make_stage1_master_ls,
+#   config_ls            = config_ls,
+#   stop_after_stage_chr = "stage5_export",
+#   html_out_path_chr    = paste0(path_to_output_1L_chr,"/visual_compare_interactive.html"),
+#   open_browser_lgl     = FALSE
+# )
+```
+
+```{r}
+# 2. Inspect Gate 2, Gate 3, Stage 4 KPIs, and pass-through metadata
+# print(pipe_ls$review_gates$gate2_extraction_qa$qa_summary_tb, n = Inf)
+# print(pipe_ls$review_gates$gate3_pricing_meta$pricing_issues_tb, n = Inf)
+# print(pipe_ls$stage4_ls$kpi_tb, width = Inf)
+# print(pipe_ls$stage4_ls$conversion_audit_tb, n = Inf)
+```
+
+```{r}
+# Verify pass-through filter columns survived to the final dataset
+# dplyr::glimpse(
+#   dplyr::select(
+#     pipe_ls$stage4_ls$master_ci_tb,
+#     "Paper_id", "Final_Intervention", "Quality", "Cost-effective",
+#     "Type_of_EE", "No. intervention evaluated", "Incremental_Cost",
+#     "Incremental_Outcome", "Cost_Effectiveness_Value"
+#   )
+# )
+```
+

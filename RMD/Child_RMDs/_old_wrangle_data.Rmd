@@ -3932,44 +3932,6 @@ economic_evaluation_unit_deduplicated_tb <- economic_evaluation_unit_tb %>%
 
 
 ```{r}
-# economic_evaluation_unit_deduplicated_tb <-
-# 
-#   economic_evaluation_unit_tb %>%
-# 
-#   dplyr::distinct(
-# 
-#     Paper_id,
-# 
-#     Final_Intervention,
-# 
-#     Final_Comparator,
-# 
-#     Outcome_Measure,
-# 
-#     Cost_Effectiveness_Status,
-# 
-#     Cost_Effectiveness_Value,
-# 
-#     .keep_all = TRUE
-# 
-#   )
-```
-
-```{r}
-# economic_evaluation_unit_deduplicated_tb <-
-# 
-#   economic_evaluation_unit_deduplicated_tb %>%
-# 
-#   dplyr::mutate(
-# 
-#     Comparison_Provenance =
-# 
-#       "Reported"
-# 
-#   )
-```
-
-```{r}
 ce_results_tb <-
 
   economic_evaluation_unit_deduplicated_tb %>%
@@ -6036,9 +5998,6 @@ cost_join_validation_tb <- economic_evaluation_unit_deduplicated_tb %>%
 
 ```
 
-
-
-
 ```{r}
 # 4. Attach outcomes (guarded 1:1 per comparison + time horizon)
 comparison_results_master_candidate_tb <- cost_join_validation_tb %>%
@@ -6061,9 +6020,6 @@ comparison_results_master_candidate_tb <- cost_join_validation_tb %>%
     )
   )
 ```
-
-
-
 
 ```{r}
 comparison_coverage_tb <-
@@ -7109,8 +7065,6 @@ release_snapshot_tb <-
 
   )
 ```
-
-
 
 ```{r}
 pipeline_release_snapshot_tb <-
