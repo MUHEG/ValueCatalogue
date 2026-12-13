@@ -675,6 +675,9 @@ get_ce_results_from_extended_tb <- function(
     dplyr::select(-".persp_key", -".horiz_key")
 }
 
+get_chr_or_na <- function(df, col) {
+  if (col %in% names(df)) as.character(df[[col]]) else rep(NA_character_, nrow(df))
+}
 
 get_clean_outcome_text <- function(
     text_chr,
@@ -2163,6 +2166,9 @@ get_dimension_text <- function(
     
   )
   
+}
+get_int_or_na <- function(df, col) {
+  if (col %in% names(df)) suppressWarnings(as.integer(df[[col]])) else rep(NA_integer_, nrow(df))
 }
 get_intervention_category_components <- function(
     intervention_category_chr
@@ -6391,7 +6397,17 @@ make_match_to_ext_bounds <- function(
       Match_Confidence = dplyr::coalesce(.data$Match_Confidence, "Unmatched")
     )
 }
-
+make_new_data_diagnostics_ls <- function(pipe_res) {
+  mci <- pipe_res$stage4_ls$master_ci_tb
+  list(
+    scaled_ci_issues   = validate_scaled_ci_bounds(mci),
+    cost_sign_issues   = validate_cost_direction_signs(mci),
+    pipe_or_tie_rows   = validate_multi_arm_and_pipe_rows(mci),
+    missingness_report = validate_missing_core_fields(mci),
+    conversion_flags   = pipe_res$stage4_ls$conversion_audit_tb %>%
+      dplyr::filter(.data$Audit_Status != "OK" | is.na(.data$Audit_Status))
+  )
+}
 make_paper_conversion_tb <- function(
     study_meta_tb,
     macro_index_tb,
@@ -13372,6 +13388,246 @@ update_to_normalized_list <- function(
   )
   
 }
+validate_cost_direction_signs <- function(master_ci_tb) {
+  if (!"Incremental_Cost" %in% names(master_ci_tb)) return(tibble::tibble())
+  txt_col <- if ("Matched_Cost_Ext_Text" %in% names(master_ci_tb)) {
+    dplyr::coalesce(master_ci_tb$Matched_Cost_Ext_Text, master_ci_tb$Final_Result_Text, "")
+  } else if ("Final_Result_Text" %in% names(master_ci_tb)) {
+    dplyr::coalesce(master_ci_tb$Final_Result_Text, "")
+  } else {
+    rep("", nrow(master_ci_tb))
+  }
+  
+  master_ci_tb %>%
+    dplyr::mutate(
+      .cost_num = suppressWarnings(as.numeric(.data$Incremental_Cost)),
+      .cost_txt = txt_col,
+      .says_saving = stringr::str_detect(stringr::str_to_lower(.data$.cost_txt), "cost saving|net saving|savings"),
+      .saving_pos = .data$.says_saving & !is.na(.data$.cost_num) & .data$.cost_num > 0
+    ) %>%
+    dplyr::filter(.data$.saving_pos | stringr::str_detect(dplyr::coalesce(.data$QA_Flags, ""), "COST_MASTER_EXT_DISAGREE")) %>%
+    dplyr::select(dplyr::any_of(c(
+      "Paper_id", "Final_Intervention", "Perspective", "Statistic_Type",
+      "Incremental_Cost", "Cost_Point_Source", ".cost_txt", "QA_Flags"
+    )))
+}
+validate_cross_sheet_alignment <- function(
+    summary_tb,
+    extended_tb,
+    schema_report_tb         = NULL,
+    stop_on_severe_shift_lgl = TRUE,
+    min_other_score_dbl      = 10,
+    min_score_margin_dbl     = 6,
+    severe_min_n_int         = 4L,
+    severe_min_prop_dbl      = 0.25
+) {
+  resolve_col <- function(df, sheet_nm, canonical_chr, fallback_chr) {
+    if (!is.null(schema_report_tb)) {
+      hit <- schema_report_tb$Matched_Col[
+        schema_report_tb$Sheet == sheet_nm &
+          schema_report_tb$Canonical == canonical_chr &
+          !is.na(schema_report_tb$Matched_Col)
+      ]
+      if (length(hit) > 0L && hit[[1L]] %in% names(df)) return(hit[[1L]])
+    }
+    cand <- intersect(fallback_chr, names(df))
+    if (length(cand) > 0L) cand[[1L]] else NA_character_
+  }
+  
+  s_id   <- resolve_col(summary_tb,  "summary",  "Paper_id",                      c("Paper_id", "paper_id"))
+  e_id   <- resolve_col(extended_tb, "extended", "paper_id",                      c("paper_id", "Paper_id"))
+  s_auth <- resolve_col(summary_tb,  "summary",  "Lead author (Year)",            c("Lead author (Year)", "Author_Year"))
+  e_auth <- resolve_col(extended_tb, "extended", "Author_Year",                   c("Author_Year", "Lead author (Year)"))
+  s_yr   <- resolve_col(summary_tb,  "summary",  "Year of pricing & Discounting", c("Year of pricing & Discounting", "Year_of_Pricing"))
+  e_yr   <- resolve_col(extended_tb, "extended", "Year_of_Pricing",               c("Year_of_Pricing"))
+  e_res  <- resolve_col(extended_tb, "extended", "Results",                       c("Results", "ICER_Text"))
+  s_ce   <- grep("cost[- ]effectiveness|icer", names(summary_tb), ignore.case = TRUE, value = TRUE)
+  
+  if (is.na(s_id) || is.na(e_id)) {
+    return(list(report_rows_tb = tibble::tibble(), detail_tb = tibble::tibble()))
+  }
+  
+  get_col_chr <- function(df, col_nm) {
+    if (!is.na(col_nm) && col_nm %in% names(df)) as.character(df[[col_nm]]) else rep(NA_character_, nrow(df))
+  }
+  
+  sum_text_cols <- unique(c(
+    intersect(c("Target population", "Intervention description", "Comparator", "Costs", "Outcomes", "Delivery settings"), names(summary_tb)),
+    s_ce
+  ))
+  
+  sum_agg <- summary_tb %>%
+    dplyr::mutate(.pid = as.character(.data[[s_id]])) %>%
+    dplyr::group_by(.data$.pid) %>%
+    dplyr::summarise(
+      Sum_Author  = dplyr::first(stats::na.omit(get_col_chr(dplyr::pick(dplyr::everything()), s_auth))),
+      Sum_Surname = stringr::str_to_lower(stringr::str_extract(.data$Sum_Author, "^[A-Za-z'\\-]+")),
+      Sum_PubYr   = stringr::str_extract(.data$Sum_Author, "(19|20)\\d{2}"),
+      Sum_PriceYr = dplyr::first(stats::na.omit(stringr::str_extract(get_col_chr(dplyr::pick(dplyr::everything()), s_yr), "(19|20)\\d{2}"))),
+      Sum_Text    = paste(stats::na.omit(unlist(dplyr::pick(dplyr::all_of(sum_text_cols)), use.names = FALSE)), collapse = " "),
+      .groups     = "drop"
+    ) %>%
+    dplyr::rename(Paper_id = ".pid")
+  
+  ext_agg <- tibble::tibble(
+    Paper_id    = as.character(extended_tb[[e_id]]),
+    Ext_Author  = get_col_chr(extended_tb, e_auth),
+    Ext_PriceYr = stringr::str_extract(get_col_chr(extended_tb, e_yr), "(19|20)\\d{2}"),
+    Ext_Results = get_col_chr(extended_tb, e_res)
+  ) %>%
+    dplyr::mutate(
+      Ext_Surname = stringr::str_to_lower(stringr::str_extract(.data$Ext_Author, "^[A-Za-z'\\-]+")),
+      Ext_PubYr   = stringr::str_extract(.data$Ext_Author, "(19|20)\\d{2}")
+    ) %>%
+    dplyr::distinct(.data$Paper_id, .keep_all = TRUE)
+  
+  joined <- dplyr::inner_join(sum_agg, ext_agg, by = "Paper_id")
+  n_p    <- nrow(joined)
+  
+  stop_toks <- c(
+    "cost", "costs", "qaly", "qalys", "daly", "dalys", "icer", "dominant", "dominated",
+    "incremental", "perspective", "health", "healthcare", "sector", "societal", "total",
+    "intervention", "control", "usual", "care", "year", "years", "month", "months",
+    "point", "points", "gained", "averted", "lower", "higher", "from", "with", "that",
+    "this", "were", "mean", "difference", "differences", "statistically", "significant",
+    "probability", "effective", "effectiveness", "bias", "corrected", "bootstrap", "group",
+    "groups", "study", "model", "based", "analysis", "adults", "people", "patients",
+    "reported", "both", "across", "between", "compared", "comparator", "table", "results",
+    "abstract", "section", "follow", "base", "case", "provider", "system", "service", "services"
+  )
+  tok_fn <- function(x) {
+    x <- stringr::str_to_lower(dplyr::coalesce(as.character(x), ""))
+    nums  <- stringr::str_extract_all(stringr::str_remove_all(x, ","), "\\b\\d{2,}(?:\\.\\d+)?\\b")[[1L]]
+    words <- stringr::str_extract_all(x, "\\b[a-z]{4,}\\b")[[1L]]
+    setdiff(unique(c(words, nums)), stop_toks)
+  }
+  
+  sum_toks_ls <- stats::setNames(lapply(joined$Sum_Text, tok_fn), joined$Paper_id)
+  doc_freq    <- table(unlist(sum_toks_ls, use.names = FALSE))
+  idf_score   <- function(a, b) {
+    ov <- intersect(a, b)
+    if (length(ov) == 0L) return(0)
+    dfv <- as.numeric(doc_freq[ov]); dfv[is.na(dfv)] <- 1
+    sum(log((n_p + 1) / dfv))
+  }
+  
+  self_sc <- best_other_sc <- rep(NA_real_, n_p)
+  best_other_pid <- rep(NA_character_, n_p)
+  
+  for (i in seq_len(n_p)) {
+    rt <- tok_fn(joined$Ext_Results[[i]])
+    if (length(rt) == 0L) next
+    sc_vec <- vapply(sum_toks_ls, function(st) idf_score(rt, st), numeric(1L))
+    pid    <- joined$Paper_id[[i]]
+    self_sc[[i]] <- sc_vec[[pid]]
+    other_vec    <- sc_vec[names(sc_vec) != pid]
+    if (length(other_vec) > 0L) {
+      best_other_pid[[i]] <- names(other_vec)[which.max(other_vec)]
+      best_other_sc[[i]]  <- max(other_vec)
+    }
+  }
+  
+  res_norm <- stringr::str_squish(dplyr::coalesce(joined$Ext_Results, ""))
+  dup_res  <- nzchar(res_norm) & (duplicated(res_norm) | duplicated(res_norm, fromLast = TRUE))
+  
+  detail_tb <- joined %>%
+    dplyr::mutate(
+      Author_Mismatch    = !is.na(.data$Sum_Surname) & !is.na(.data$Ext_Surname) &
+        (.data$Sum_Surname != .data$Ext_Surname | .data$Sum_PubYr != .data$Ext_PubYr),
+      PriceYr_Mismatch   = !is.na(.data$Sum_PriceYr) & !is.na(.data$Ext_PriceYr) &
+        .data$Sum_PriceYr != .data$Ext_PriceYr,
+      Duplicate_Results  = dup_res,
+      Self_Token_Score   = round(self_sc, 1),
+      Best_Other_Paper   = best_other_pid,
+      Best_Other_Score   = round(best_other_sc, 1),
+      Results_Misaligned = !is.na(self_sc) & !is.na(best_other_sc) &
+        (best_other_sc >= min_other_score_dbl) &
+        (best_other_sc >= self_sc + min_score_margin_dbl)
+    ) %>%
+    dplyr::select(
+      "Paper_id", "Sum_Author", "Ext_Author", "Author_Mismatch",
+      "Sum_PriceYr", "Ext_PriceYr", "PriceYr_Mismatch",
+      "Duplicate_Results", "Self_Token_Score", "Best_Other_Paper",
+      "Best_Other_Score", "Results_Misaligned"
+    )
+  
+  n_auth <- sum(detail_tb$Author_Mismatch,    na.rm = TRUE)
+  n_yr   <- sum(detail_tb$PriceYr_Mismatch,   na.rm = TRUE)
+  n_dup  <- sum(detail_tb$Duplicate_Results,  na.rm = TRUE)
+  n_mis  <- sum(detail_tb$Results_Misaligned, na.rm = TRUE)
+  severe <- n_mis >= severe_min_n_int && (n_mis / max(1L, n_p)) >= severe_min_prop_dbl
+  
+  fmt_ids <- function(flag) {
+    ids <- detail_tb$Paper_id[which(flag)]
+    if (length(ids) == 0L) "All aligned" else paste(ids, collapse = ", ")
+  }
+  
+  if (n_auth > 0L) warning("Stage 0 Author_Year mismatch on Paper_id(s): ", fmt_ids(detail_tb$Author_Mismatch), call. = FALSE)
+  if (n_yr   > 0L) warning("Stage 0 Year_of_Pricing mismatch on Paper_id(s): ", fmt_ids(detail_tb$PriceYr_Mismatch), call. = FALSE)
+  if (n_dup  > 0L) warning("Stage 0 duplicate extended$Results on Paper_id(s): ", fmt_ids(detail_tb$Duplicate_Results), call. = FALSE)
+  
+  if (isTRUE(stop_on_severe_shift_lgl) && severe) {
+    stop(sprintf(
+      "Stage 0 HALT: %d of %d papers (%.0f%%) show misaligned `extended$Results` text (suspected Excel partial-column sort/paste). First affected IDs: %s.",
+      n_mis, n_p, 100 * n_mis / n_p,
+      paste(head(detail_tb$Paper_id[which(detail_tb$Results_Misaligned)], 10L), collapse = ", ")
+    ), call. = FALSE)
+  }
+  
+  report_rows_tb <- tibble::tribble(
+    ~Sheet,        ~Canonical,                   ~Required, ~Matched_Col,                            ~Status,
+    "cross_sheet", "Author_Year_Parity",         FALSE,     fmt_ids(detail_tb$Author_Mismatch),      if (n_auth == 0L) "PASS" else "WARNING",
+    "cross_sheet", "Year_of_Pricing_Parity",     FALSE,     fmt_ids(detail_tb$PriceYr_Mismatch),     if (n_yr   == 0L) "PASS" else "WARNING",
+    "cross_sheet", "Duplicate_Extended_Results", FALSE,     fmt_ids(detail_tb$Duplicate_Results),    if (n_dup  == 0L) "PASS" else "WARNING",
+    "cross_sheet", "Results_Content_Alignment",  TRUE,      fmt_ids(detail_tb$Results_Misaligned),   if (severe) "SEVERE_SHIFT" else if (n_mis == 0L) "PASS" else "WARNING"
+  )
+  
+  list(report_rows_tb = report_rows_tb, detail_tb = detail_tb)
+}
+
+
+validate_extended_column_boundary <- function(summary_tb, extended_tb) {
+  pairs_ls <- list(
+    list(ext = "Cost_Components",      sum = "Costs"),
+    list(ext = "Consequence_Measures", sum = "Outcomes"),
+    list(ext = "Intervention_Type",    sum = "Intervention description"),
+    list(ext = "Comparator",           sum = "Comparator"),
+    list(ext = "Setting",              sum = "Delivery settings")
+  )
+  tok <- function(x) {
+    x <- stringr::str_to_lower(dplyr::coalesce(as.character(x), ""))
+    setdiff(unique(stringr::str_extract_all(x, "\\b[a-z]{4,}\\b")[[1L]]),
+            c("with", "from", "that", "this", "care", "cost", "costs", "health", "mental", "setting"))
+  }
+  sum_agg <- summary_tb %>%
+    dplyr::mutate(Paper_id = as.character(.data$Paper_id)) %>%
+    dplyr::group_by(.data$Paper_id) %>%
+    dplyr::summarise(dplyr::across(dplyr::everything(), ~ paste(unique(stats::na.omit(as.character(.x))), collapse = " ")), .groups = "drop")
+  
+  dplyr::bind_rows(lapply(pairs_ls, function(p) {
+    if (!p$ext %in% names(extended_tb) || !p$sum %in% names(sum_agg)) return(NULL)
+    joined <- dplyr::inner_join(
+      dplyr::transmute(extended_tb, Paper_id = as.character(.data$paper_id), Ext_Val = .data[[p$ext]]),
+      dplyr::transmute(sum_agg, Paper_id = .data$Paper_id, Sum_Val = .data[[p$sum]]),
+      by = "Paper_id"
+    )
+    sum_toks <- stats::setNames(lapply(joined$Sum_Val, tok), joined$Paper_id)
+    res <- vapply(seq_len(nrow(joined)), function(i) {
+      et <- tok(joined$Ext_Val[[i]])
+      if (length(et) == 0L) return(NA_real_)
+      scores <- vapply(sum_toks, function(st) length(intersect(et, st)), integer(1L))
+      self_s <- scores[[joined$Paper_id[[i]]]]
+      max_other <- max(scores[names(scores) != joined$Paper_id[[i]]])
+      as.numeric(self_s >= max_other && self_s > 0L)
+    }, numeric(1L))
+    tibble::tibble(
+      Col_Idx       = match(p$ext, names(extended_tb)),
+      Extended_Col  = p$ext,
+      Summary_Col   = p$sum,
+      Self_Best_Pct = round(100 * mean(res, na.rm = TRUE), 1)
+    )
+  }))
+}
 validate_input_schema <- function(
     raw_data_ls,
     extraction_scope_chr = c("full", "ce_only"),
@@ -13596,6 +13852,34 @@ validate_master_table <- function(
     "Shared Outcome Across Comparison/Horizon",     "Warning", n_outcome_shared_int,
     "Identical CE Value Across Perspectives",       "Warning", n_icer_persp_clone_int
   )
+}
+validate_missing_core_fields <- function(master_ci_tb) {
+  core_cols <- intersect(
+    c(
+      "Final_Intervention", "Final_Comparator", "Perspective", "Time_Horizon",
+      "Outcome_Measure", "Statistic_Type", "Incremental_Cost", "Incremental_Outcome",
+      "Cost_Effectiveness_Value", "Cost_Effectiveness_Status"
+    ),
+    names(master_ci_tb)
+  )
+  tibble::tibble(
+    Column  = core_cols,
+    NA_Rows = purrr::map_int(core_cols, ~ sum(is.na(master_ci_tb[[.x]]))),
+    Pct_NA  = round(100 * .data$NA_Rows / nrow(master_ci_tb), 1)
+  )
+}
+validate_multi_arm_and_pipe_rows <- function(master_ci_tb) {
+  master_ci_tb %>%
+    dplyr::filter(
+      stringr::str_detect(dplyr::coalesce(.data$Final_Intervention, ""), "\\||;") |
+        stringr::str_detect(dplyr::coalesce(.data$Final_Comparator, ""), "\\||;") |
+        stringr::str_detect(dplyr::coalesce(.data$QA_Flags, ""), "AMBIGUOUS_TIE")
+    ) %>%
+    dplyr::select(dplyr::any_of(c(
+      "Paper_id", "Final_Intervention", "Final_Comparator",
+      "Perspective", "Time_Horizon", "Outcome_Measure", "Statistic_Type",
+      "Final_Result_Text", "QA_Flags"
+    )))
 }
 
 
@@ -13848,225 +14132,37 @@ write_visual_compare_html <- function(
   invisible(full_path)
 }
 
-
-# =============================================================================
-# Stage 0 Cross-Sheet Integrity Guard (Author, Price Year, Results Alignment)
-# =============================================================================
-validate_cross_sheet_alignment <- function(
-    summary_tb,
-    extended_tb,
-    schema_report_tb         = NULL,
-    stop_on_severe_shift_lgl = TRUE,
-    min_other_score_dbl      = 10,
-    min_score_margin_dbl     = 6,
-    severe_min_n_int         = 4L,
-    severe_min_prop_dbl      = 0.25
-) {
-  resolve_col <- function(df, sheet_nm, canonical_chr, fallback_chr) {
-    if (!is.null(schema_report_tb)) {
-      hit <- schema_report_tb$Matched_Col[
-        schema_report_tb$Sheet == sheet_nm &
-          schema_report_tb$Canonical == canonical_chr &
-          !is.na(schema_report_tb$Matched_Col)
-      ]
-      if (length(hit) > 0L && hit[[1L]] %in% names(df)) return(hit[[1L]])
-    }
-    cand <- intersect(fallback_chr, names(df))
-    if (length(cand) > 0L) cand[[1L]] else NA_character_
+validate_scaled_ci_bounds <- function(master_ci_tb, min_scaled_point = 1e6) {
+  get_num <- function(nm) {
+    if (nm %in% names(master_ci_tb)) suppressWarnings(as.numeric(master_ci_tb[[nm]]))
+    else rep(NA_real_, nrow(master_ci_tb))
   }
-
-  s_id   <- resolve_col(summary_tb,  "summary",  "Paper_id",                      c("Paper_id", "paper_id"))
-  e_id   <- resolve_col(extended_tb, "extended", "paper_id",                      c("paper_id", "Paper_id"))
-  s_auth <- resolve_col(summary_tb,  "summary",  "Lead author (Year)",            c("Lead author (Year)", "Author_Year"))
-  e_auth <- resolve_col(extended_tb, "extended", "Author_Year",                   c("Author_Year", "Lead author (Year)"))
-  s_yr   <- resolve_col(summary_tb,  "summary",  "Year of pricing & Discounting", c("Year of pricing & Discounting", "Year_of_Pricing"))
-  e_yr   <- resolve_col(extended_tb, "extended", "Year_of_Pricing",               c("Year_of_Pricing"))
-  e_res  <- resolve_col(extended_tb, "extended", "Results",                       c("Results", "ICER_Text"))
-  s_ce   <- grep("cost[- ]effectiveness|icer", names(summary_tb), ignore.case = TRUE, value = TRUE)
-
-  if (is.na(s_id) || is.na(e_id)) {
-    return(list(report_rows_tb = tibble::tibble(), detail_tb = tibble::tibble()))
-  }
-
-  get_col_chr <- function(df, col_nm) {
-    if (!is.na(col_nm) && col_nm %in% names(df)) as.character(df[[col_nm]]) else rep(NA_character_, nrow(df))
-  }
-
-  sum_text_cols <- unique(c(
-    intersect(c("Target population", "Intervention description", "Comparator", "Costs", "Outcomes", "Delivery settings"), names(summary_tb)),
-    s_ce
-  ))
-
-  sum_agg <- summary_tb %>%
-    dplyr::mutate(.pid = as.character(.data[[s_id]])) %>%
-    dplyr::group_by(.data$.pid) %>%
-    dplyr::summarise(
-      Sum_Author  = dplyr::first(stats::na.omit(get_col_chr(dplyr::pick(dplyr::everything()), s_auth))),
-      Sum_Surname = stringr::str_to_lower(stringr::str_extract(.data$Sum_Author, "^[A-Za-z'\\-]+")),
-      Sum_PubYr   = stringr::str_extract(.data$Sum_Author, "(19|20)\\d{2}"),
-      Sum_PriceYr = dplyr::first(stats::na.omit(stringr::str_extract(get_col_chr(dplyr::pick(dplyr::everything()), s_yr), "(19|20)\\d{2}"))),
-      Sum_Text    = paste(stats::na.omit(unlist(dplyr::pick(dplyr::all_of(sum_text_cols)), use.names = FALSE)), collapse = " "),
-      .groups     = "drop"
-    ) %>%
-    dplyr::rename(Paper_id = ".pid")
-
-  ext_agg <- tibble::tibble(
-    Paper_id    = as.character(extended_tb[[e_id]]),
-    Ext_Author  = get_col_chr(extended_tb, e_auth),
-    Ext_PriceYr = stringr::str_extract(get_col_chr(extended_tb, e_yr), "(19|20)\\d{2}"),
-    Ext_Results = get_col_chr(extended_tb, e_res)
-  ) %>%
+  ce_val <- get_num("Cost_Effectiveness_Value")
+  ce_lo  <- get_num("CE_CI_Lower")
+  ce_hi  <- get_num("CE_CI_Upper")
+  co_val <- get_num("Incremental_Cost")
+  co_lo  <- get_num("Cost_CI_Lower")
+  co_hi  <- get_num("Cost_CI_Upper")
+  
+  master_ci_tb %>%
     dplyr::mutate(
-      Ext_Surname = stringr::str_to_lower(stringr::str_extract(.data$Ext_Author, "^[A-Za-z'\\-]+")),
-      Ext_PubYr   = stringr::str_extract(.data$Ext_Author, "(19|20)\\d{2}")
+      .ce_scale_gap = !is.na(ce_val) & abs(ce_val) >= min_scaled_point & (
+        (!is.na(ce_lo) & abs(ce_lo) < 0.01 * abs(ce_val)) |
+          (!is.na(ce_hi) & abs(ce_hi) < 0.01 * abs(ce_val))
+      ),
+      .co_scale_gap = !is.na(co_val) & abs(co_val) >= min_scaled_point & (
+        (!is.na(co_lo) & abs(co_lo) < 0.01 * abs(co_val)) |
+          (!is.na(co_hi) & abs(co_hi) < 0.01 * abs(co_val))
+      ),
+      .ci_order_bad = (!is.na(ce_lo) & !is.na(ce_hi) & ce_lo > ce_hi) |
+        (!is.na(co_lo) & !is.na(co_hi) & co_lo > co_hi)
     ) %>%
-    dplyr::distinct(.data$Paper_id, .keep_all = TRUE)
-
-  joined <- dplyr::inner_join(sum_agg, ext_agg, by = "Paper_id")
-  n_p    <- nrow(joined)
-
-  stop_toks <- c(
-    "cost", "costs", "qaly", "qalys", "daly", "dalys", "icer", "dominant", "dominated",
-    "incremental", "perspective", "health", "healthcare", "sector", "societal", "total",
-    "intervention", "control", "usual", "care", "year", "years", "month", "months",
-    "point", "points", "gained", "averted", "lower", "higher", "from", "with", "that",
-    "this", "were", "mean", "difference", "differences", "statistically", "significant",
-    "probability", "effective", "effectiveness", "bias", "corrected", "bootstrap", "group",
-    "groups", "study", "model", "based", "analysis", "adults", "people", "patients",
-    "reported", "both", "across", "between", "compared", "comparator", "table", "results",
-    "abstract", "section", "follow", "base", "case", "provider", "system", "service", "services"
-  )
-  tok_fn <- function(x) {
-    x <- stringr::str_to_lower(dplyr::coalesce(as.character(x), ""))
-    nums  <- stringr::str_extract_all(stringr::str_remove_all(x, ","), "\\b\\d{2,}(?:\\.\\d+)?\\b")[[1L]]
-    words <- stringr::str_extract_all(x, "\\b[a-z]{4,}\\b")[[1L]]
-    setdiff(unique(c(words, nums)), stop_toks)
-  }
-
-  sum_toks_ls <- stats::setNames(lapply(joined$Sum_Text, tok_fn), joined$Paper_id)
-  doc_freq    <- table(unlist(sum_toks_ls, use.names = FALSE))
-  idf_score   <- function(a, b) {
-    ov <- intersect(a, b)
-    if (length(ov) == 0L) return(0)
-    dfv <- as.numeric(doc_freq[ov]); dfv[is.na(dfv)] <- 1
-    sum(log((n_p + 1) / dfv))
-  }
-
-  self_sc <- best_other_sc <- rep(NA_real_, n_p)
-  best_other_pid <- rep(NA_character_, n_p)
-
-  for (i in seq_len(n_p)) {
-    rt <- tok_fn(joined$Ext_Results[[i]])
-    if (length(rt) == 0L) next
-    sc_vec <- vapply(sum_toks_ls, function(st) idf_score(rt, st), numeric(1L))
-    pid    <- joined$Paper_id[[i]]
-    self_sc[[i]] <- sc_vec[[pid]]
-    other_vec    <- sc_vec[names(sc_vec) != pid]
-    if (length(other_vec) > 0L) {
-      best_other_pid[[i]] <- names(other_vec)[which.max(other_vec)]
-      best_other_sc[[i]]  <- max(other_vec)
-    }
-  }
-
-  res_norm <- stringr::str_squish(dplyr::coalesce(joined$Ext_Results, ""))
-  dup_res  <- nzchar(res_norm) & (duplicated(res_norm) | duplicated(res_norm, fromLast = TRUE))
-
-  detail_tb <- joined %>%
-    dplyr::mutate(
-      Author_Mismatch    = !is.na(.data$Sum_Surname) & !is.na(.data$Ext_Surname) &
-        (.data$Sum_Surname != .data$Ext_Surname | .data$Sum_PubYr != .data$Ext_PubYr),
-      PriceYr_Mismatch   = !is.na(.data$Sum_PriceYr) & !is.na(.data$Ext_PriceYr) &
-        .data$Sum_PriceYr != .data$Ext_PriceYr,
-      Duplicate_Results  = dup_res,
-      Self_Token_Score   = round(self_sc, 1),
-      Best_Other_Paper   = best_other_pid,
-      Best_Other_Score   = round(best_other_sc, 1),
-      Results_Misaligned = !is.na(self_sc) & !is.na(best_other_sc) &
-        (best_other_sc >= min_other_score_dbl) &
-        (best_other_sc >= self_sc + min_score_margin_dbl)
-    ) %>%
-    dplyr::select(
-      "Paper_id", "Sum_Author", "Ext_Author", "Author_Mismatch",
-      "Sum_PriceYr", "Ext_PriceYr", "PriceYr_Mismatch",
-      "Duplicate_Results", "Self_Token_Score", "Best_Other_Paper",
-      "Best_Other_Score", "Results_Misaligned"
-    )
-
-  n_auth <- sum(detail_tb$Author_Mismatch,    na.rm = TRUE)
-  n_yr   <- sum(detail_tb$PriceYr_Mismatch,   na.rm = TRUE)
-  n_dup  <- sum(detail_tb$Duplicate_Results,  na.rm = TRUE)
-  n_mis  <- sum(detail_tb$Results_Misaligned, na.rm = TRUE)
-  severe <- n_mis >= severe_min_n_int && (n_mis / max(1L, n_p)) >= severe_min_prop_dbl
-
-  fmt_ids <- function(flag) {
-    ids <- detail_tb$Paper_id[which(flag)]
-    if (length(ids) == 0L) "All aligned" else paste(ids, collapse = ", ")
-  }
-
-  if (n_auth > 0L) warning("Stage 0 Author_Year mismatch on Paper_id(s): ", fmt_ids(detail_tb$Author_Mismatch), call. = FALSE)
-  if (n_yr   > 0L) warning("Stage 0 Year_of_Pricing mismatch on Paper_id(s): ", fmt_ids(detail_tb$PriceYr_Mismatch), call. = FALSE)
-  if (n_dup  > 0L) warning("Stage 0 duplicate extended$Results on Paper_id(s): ", fmt_ids(detail_tb$Duplicate_Results), call. = FALSE)
-
-  if (isTRUE(stop_on_severe_shift_lgl) && severe) {
-    stop(sprintf(
-      "Stage 0 HALT: %d of %d papers (%.0f%%) show misaligned `extended$Results` text (suspected Excel partial-column sort/paste). First affected IDs: %s.",
-      n_mis, n_p, 100 * n_mis / n_p,
-      paste(head(detail_tb$Paper_id[which(detail_tb$Results_Misaligned)], 10L), collapse = ", ")
-    ), call. = FALSE)
-  }
-
-  report_rows_tb <- tibble::tribble(
-    ~Sheet,        ~Canonical,                   ~Required, ~Matched_Col,                            ~Status,
-    "cross_sheet", "Author_Year_Parity",         FALSE,     fmt_ids(detail_tb$Author_Mismatch),      if (n_auth == 0L) "PASS" else "WARNING",
-    "cross_sheet", "Year_of_Pricing_Parity",     FALSE,     fmt_ids(detail_tb$PriceYr_Mismatch),     if (n_yr   == 0L) "PASS" else "WARNING",
-    "cross_sheet", "Duplicate_Extended_Results", FALSE,     fmt_ids(detail_tb$Duplicate_Results),    if (n_dup  == 0L) "PASS" else "WARNING",
-    "cross_sheet", "Results_Content_Alignment",  TRUE,      fmt_ids(detail_tb$Results_Misaligned),   if (severe) "SEVERE_SHIFT" else if (n_mis == 0L) "PASS" else "WARNING"
-  )
-
-  list(report_rows_tb = report_rows_tb, detail_tb = detail_tb)
-}
-
-
-check_extended_column_boundary <- function(summary_tb, extended_tb) {
-  pairs_ls <- list(
-    list(ext = "Cost_Components",      sum = "Costs"),
-    list(ext = "Consequence_Measures", sum = "Outcomes"),
-    list(ext = "Intervention_Type",    sum = "Intervention description"),
-    list(ext = "Comparator",           sum = "Comparator"),
-    list(ext = "Setting",              sum = "Delivery settings")
-  )
-  tok <- function(x) {
-    x <- stringr::str_to_lower(dplyr::coalesce(as.character(x), ""))
-    setdiff(unique(stringr::str_extract_all(x, "\\b[a-z]{4,}\\b")[[1L]]),
-            c("with", "from", "that", "this", "care", "cost", "costs", "health", "mental", "setting"))
-  }
-  sum_agg <- summary_tb %>%
-    dplyr::mutate(Paper_id = as.character(.data$Paper_id)) %>%
-    dplyr::group_by(.data$Paper_id) %>%
-    dplyr::summarise(dplyr::across(dplyr::everything(), ~ paste(unique(stats::na.omit(as.character(.x))), collapse = " ")), .groups = "drop")
-
-  dplyr::bind_rows(lapply(pairs_ls, function(p) {
-    if (!p$ext %in% names(extended_tb) || !p$sum %in% names(sum_agg)) return(NULL)
-    joined <- dplyr::inner_join(
-      dplyr::transmute(extended_tb, Paper_id = as.character(.data$paper_id), Ext_Val = .data[[p$ext]]),
-      dplyr::transmute(sum_agg, Paper_id = .data$Paper_id, Sum_Val = .data[[p$sum]]),
-      by = "Paper_id"
-    )
-    sum_toks <- stats::setNames(lapply(joined$Sum_Val, tok), joined$Paper_id)
-    res <- vapply(seq_len(nrow(joined)), function(i) {
-      et <- tok(joined$Ext_Val[[i]])
-      if (length(et) == 0L) return(NA_real_)
-      scores <- vapply(sum_toks, function(st) length(intersect(et, st)), integer(1L))
-      self_s <- scores[[joined$Paper_id[[i]]]]
-      max_other <- max(scores[names(scores) != joined$Paper_id[[i]]])
-      as.numeric(self_s >= max_other && self_s > 0L)
-    }, numeric(1L))
-    tibble::tibble(
-      Col_Idx       = match(p$ext, names(extended_tb)),
-      Extended_Col  = p$ext,
-      Summary_Col   = p$sum,
-      Self_Best_Pct = round(100 * mean(res, na.rm = TRUE), 1)
-    )
-  }))
+    dplyr::filter(.data$.ce_scale_gap | .data$.co_scale_gap | .data$.ci_order_bad) %>%
+    dplyr::select(dplyr::any_of(c(
+      "Paper_id", "Final_Intervention", "Perspective", "Statistic_Type",
+      "Cost_Effectiveness_Value", "CE_CI_Lower", "CE_CI_Upper",
+      "Incremental_Cost", "Cost_CI_Lower", "Cost_CI_Upper",
+      ".ce_scale_gap", ".co_scale_gap", ".ci_order_bad"
+    )))
 }
 
