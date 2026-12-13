@@ -1,0 +1,12 @@
+Stage & Signal,Likely Root Cause,Decision,Exact Target to Edit
+Stage 0: Required/optional column missing,New Excel header wording across cuts,Ontology (if recurring) or Override (if 1-off),validate_input_schema() aliases or config_ls$custom_input_renames_ls
+Stage 1: dropped_papers_tb non-empty,"Unseen statistic label (ICUR, BCR) or Evaluation methods fallback gap (CUA/CBA)",Ontology,make_stage1_ontology_ls()$statistic_patterns_ls (and Step 5 fallback)
+Stage 1: missing_grain_fields_tb non-empty,"Unseen perspective synonym (NHS, Health system) or outcome abbreviation (LYG, HALY)",Ontology,"perspective_patterns_ls, perspective_normalization_ls, result_dimension_patterns_ls"
+Stage 1: unparsed_ce_tb non-empty,"New qualitative dominance phrase or scale unit (k, bn)",Ontology,"result_status_patterns_ls, scale_multipliers_dbl"
+Stage 1: unexpanded_text_suspects_tb non-empty,"New horizon (36 months) or subgroup pattern (rural, adolescents)",Ontology,"horizon_patterns_ls, category_patterns_ls"
+Stage 1: Bogus Incremental_Outcome from extended$Results (full mode),"Paper reports an embedded tuple, clinical table, or narrative instead of incremental outcome",Override,config_ls$stage1_ontology_ls$outcome_grammar_paper_ids_ls
+Stage 1: ce_disagreements_tb non-empty,Reviewer typo or unit/horizon mismatch between summary and extended,Override,overrides/ce_source_overrides.csv
+Stage 2: *_AMBIGUOUS_TIE or *_MASTER_EXT_DISAGREE,"Two valid candidate numbers in prose, or source typo",Override (unless systematic phrasing in Stage 2 regex),overrides/qa_overrides.csv (or make_he_extraction_ontology_ls() if systemic)
+Stage 3: pricing_issues_tb non-empty,"Missing/conflicting country, source currency, or price year",Override,overrides/study_meta_overrides.csv
+Stage 3: missing_factors_tb non-empty,Country-year missing from World Bank / OECD series,Override,overrides/custom_health_overrides.csv
+Stage 4: Implausible_Conversion in conversion_audit_tb,"Reviewer converted with wrong factor, sign flip, or wrong unit",Override (trace upstream first),"Fix upstream in ce_source_overrides.csv, qa_overrides.csv, or study_meta_overrides.csv"

@@ -1,0 +1,8 @@
+The diagnostics pinpoint both issues cleanly:
+
+1. Exact Split Boundary in raw_data_ls$extended
+Columns 1–18 (paper_id through Setting) are intact and aligned with summary: Zero Year_of_Pricing mismatches across all 37 papers, and Author_Year (col 4), Diagnosis (col 7), Cost_Components (col 14), and Comparator (col 17) all align with paper_id.
+
+Columns 19–26 (Results through note) stayed in the original reviewer-stacked order (Khryza 1–13, Andrew 14–26, Jo 27–37): Proven by Flags (col 20) flagging "Study_Design_n has no sample size" on Rows 5, 6, and 12 even though Study_Design_n (col 11) on those rows explicitly reports n = 1,671, n = 190,155, and n = 50,000.
+
+Action on the source data: If you still have the three original reviewer sheets (or a pre-sort version of extended), re-joining columns 19–26 by paper_id from those source files is the authoritative fix. After fixing the alignment, remember to also check Paper 431 (Row 27's Dominant / 237,128 transposition) and Paper 554 (Segal et al., 2020 vs 2018) against the original PDFs, and drop the temporary Paper 431 ce_source_overrides rule.

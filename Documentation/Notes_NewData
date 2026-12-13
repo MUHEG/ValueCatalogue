@@ -1,0 +1,11 @@
+Gated Triage Workflow for Onboarding a New Data Cut
+
+Run the new cut progressively through the gates with outcome_grammar_paper_ids_ls = list() and an empty overrides/ folder first so you observe raw baseline behavior before adding any overrides.
+
+1.Verify input schema:Set stop_after_stage_chr = "stage0_schema".Run run_he_pipeline.R and inspect pipe_ls$schema_report_tb. Confirm every required sheet/column mapped (Exact_Match, Mapped_Alias, or Detected). Add recurring header aliases to validate_input_schema(), or map one-off cut headers via custom_input_renames_ls.
+
+2.Triage Stage 1 extraction and expansion:Set stop_after_stage_chr = "stage1_master".Inspect pipe_ls$review_gates$gate1_ontology_and_grain$validation_tb and run triage_ls <- make_stage1_triage_ls(pipe_ls, raw_data_ls); print(triage_ls$summary_counts_tb). Resolve ontology gaps first (dropped papers, unseen perspectives/outcomes/horizons/scales in make_stage1_ontology_ls()), re-run Stage 1 until ontology-driven counts drop to zero, then record remaining one-off papers in outcome_grammar_paper_ids_ls and ce_source_overrides.csv.
+
+3.Resolve Stage 2 extraction QA flags:Set stop_after_stage_chr = "stage2_extract".Inspect pipe_ls$review_gates$gate2_extraction_qa$qa_summary_tb and flagged_audit_tb. If a pattern recurs across multiple papers (e.g., a new CI formatting style or cost label), extend make_he_extraction_ontology_ls(). For isolated ties (*_AMBIGUOUS_TIE) or confirmed source typos (*_MASTER_EXT_DISAGREE), add verified rows to overrides/qa_overrides.csv.
+
+4.Clear Stage 3 pricing metadata and macro factors:Set stop_after_stage_chr = "stage3_pricing".Inspect pipe_ls$review_gates$gate3_pricing_meta$pricing_issues_tb and missing_factors_tb. Populate overrides/study_meta_overrides.csv for any missing/conflicting country, currency, or price year, and overrides/custom_health_overrides.csv for any unindexed country-year health CPI values. Target zero rows in both tables.5.Audit Stage 4 conversions and export Stage 5:Set stop_after_stage_chr = "stage5_export".Review pipe_ls$stage4_ls$kpi_tb, conversion_audit_tb (specifically any Implausible_Conversion rows), and open visual_compare_interactive.html to spot-check harmonised figures against source text. Any anomaly caught here traces back to a Stage 1–3 override—never hand-edit the exported CSV.

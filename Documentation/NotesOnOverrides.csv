@@ -1,0 +1,5 @@
+Filename,Target config_ls Slot,Expected Columns
+ce_source_overrides.csv,ce_source_overrides_tb,"Paper_id, Perspective, Time_Horizon, Final_Intervention, Final_Comparator, Chosen_Source"
+qa_overrides.csv,qa_overrides_tb,"Grain key columns + Metric, Override_Value, Override_CI_Low, Override_CI_High, Override_Reason"
+study_meta_overrides.csv,study_meta_overrides_tb,"Paper_id, Country, Source_Currency, Source_Price_Year, Override_Reason"
+custom_health_overrides.csv,custom_health_overrides_tb,"ISO3 (or Country), Year, Health_CPI"

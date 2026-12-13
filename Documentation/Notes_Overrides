@@ -1,0 +1,14 @@
+Optional CSV Override Files (overrides/)
+
+Drop any subset of these files into overrides/; missing or empty files default cleanly to NULL. Blank cells parse as NA_character_ (wildcard match), and Paper_id is forced to character automatically.
+
+ read.csv("Documentation/NotesOnOverrides.csv")
+
+
+Standard Operating Workflow for New Data Cuts
+
+First pass (Gate 1 check): Set stop_after_stage_chr = "stage1_master" and outcome_grammar_paper_ids_ls = list(). Run to verify schema mapping, grain uniqueness, and warning candidates.
+
+Switch to CE-only mode: Set extraction_scope_chr = "ce_only" and extended_file_chr = NULL (or point to a slim metadata sheet). Stage 1 automatically skips Costs/Outcomes parsing and backfills missing optional columns cleanly.
+
+Production export: Add any reviewer decisions into overrides/*.csv, set stop_after_stage_chr = "stage5_export", and run once to generate the harmonised CSV, RDS snapshot, and interactive HTML QA report.
