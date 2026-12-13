@@ -45,7 +45,7 @@ pipe_ls <- make_he_pipeline_results_ls(
   assemble_master_fn   = make_stage1_master_ls,
   config_ls            = config_ls,
   stop_after_stage_chr = "stage5_export",
-  html_out_path_chr    = "outputs/visual_compare_interactive.html"
+  html_out_path_chr    = paste0(path_to_output_1L_chr,"/visual_compare_interactive.html")
 )
 ```
 
@@ -93,19 +93,21 @@ print(dplyr::count(unused_fn_audit_tb, .data$Status))
 print(dplyr::filter(unused_fn_audit_tb, .data$Status == "Unused_Candidate"), n = Inf)
 ```
 
-
 ```{r}
-r_path_chr <- if (file.exists("R/functions.R")) "R/functions.R" else "ValueCatalogue/R/functions.R"
-
-retire_map_tb <- make_unused_fn_audit_tb(r_file_chr = r_path_chr) %>%
-  dplyr::filter(.data$Status == "Unused_Candidate") %>%
-  dplyr::arrange(dplyr::desc(.data$Line_Start))
+retired_res_ls <- write_retired_functions_file(
+  retire_map_tb = retire_map_tb,
+  in_file_chr   = prune_res_ls$in_file_chr,
+  out_file_chr  = NULL, # defaults to <dir>/functions_retired.R
+  keep_fns_chr  = c("validate_pipeline_regression") # match what you passed to write_pruned_functions_file()
+)
 ```
-
 ```{r}
-print(retire_map_tb, n = Inf)
+# Confirm 1:1 parity between removed functions and archived functions
+identical(
+  sort(prune_res_ls$removed_tb$Function_Name),
+  sort(retired_res_ls$extracted_tb$Function_Name)
+)
 ```
-
 
 
 ```{r}

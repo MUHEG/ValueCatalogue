@@ -1,0 +1,57 @@
+
+```{r}
+r_path_chr <- if (file.exists("R/functions.R")) "R/functions.R" else "ValueCatalogue/R/functions.R"
+
+retire_map_tb <- make_unused_fn_audit_tb(r_file_chr = r_path_chr) %>%
+  dplyr::filter(.data$Status == "Unused_Candidate") %>%
+  dplyr::arrange(dplyr::desc(.data$Line_Start))
+```
+
+```{r}
+print(retire_map_tb, n = Inf)
+```
+
+
+```{r}
+# 1. Generate functions_clean.R (keeping the original functions.R untouched)
+prune_res_ls <- write_pruned_functions_file(
+  retire_map_tb = retire_map_tb,
+  in_file_chr   = NULL, # auto-uses retire_map_tb$Source_File, or pass explicit path
+  out_file_chr  = NULL, # defaults to <dir>/functions_clean.R
+  keep_fns_chr  = c("validate_pipeline_regression") # set to character() to retire all 38
+)
+```
+```{r}
+print(prune_res_ls$removed_tb, n = Inf)
+```
+
+
+```{r}
+# 2. Verify functions_clean.R sources cleanly into an empty environment & passes a full run
+test_env <- new.env(parent = globalenv())
+sys.source(prune_res_ls$out_file_chr, envir = test_env)
+```
+
+```{r}
+# Check how many functions loaded into test_env
+length(ls(test_env))
+```
+
+
+```{r}
+# Smoke-test the clean script directly from test_env (zero dependency on retired functions)
+test_cfg_ls <- test_env$make_he_pipeline_config_ls(
+  extraction_scope_chr = "full",
+  macro_cache_path_chr = file.path(path_to_output_1L_chr, "macro_index_2024_snapshot.rds")
+)
+test_pipe_ls <- test_env$make_he_pipeline_results_ls(
+  raw_data_ls          = raw_data_ls,
+  assemble_master_fn   = test_env$make_stage1_master_ls,
+  config_ls            = test_cfg_ls,
+  stop_after_stage_chr = "stage4_harmonise"
+)
+```
+
+```{r}
+print(test_pipe_ls$stage4_ls$kpi_tb, width = Inf)
+```
