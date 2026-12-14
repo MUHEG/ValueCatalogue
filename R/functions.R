@@ -1,4 +1,104 @@
 # Functions go here prior to export to libraries
+add_ce_classifications <- function(
+    data_tb,
+    t_low_aud_1L_dbl  = 64000,
+    t_high_aud_1L_dbl = 96000,
+    wtp_aud_1L_dbl    = 96000,
+    prob_cut_1L_dbl   = 0.60
+) {
+  stopifnot(is.data.frame(data_tb))
+  
+  prob_raw_dbl <- get_col_or_na(data_tb, "CE_Probability", "numeric")
+  prob_ce_dbl  <- dplyr::if_else(!is.na(prob_raw_dbl) & prob_raw_dbl > 1, prob_raw_dbl / 100, prob_raw_dbl)
+  cost_p_dbl   <- get_col_or_na(data_tb, "Cost_P_Value", "numeric")
+  cost_lo_dbl  <- get_col_or_na(data_tb, "Cost_CI_Lower", "numeric")
+  cost_hi_dbl  <- get_col_or_na(data_tb, "Cost_CI_Upper", "numeric")
+  out_p_dbl    <- get_col_or_na(data_tb, "Outcome_P_Value", "numeric")
+  out_lo_dbl   <- get_col_or_na(data_tb, "Outcome_CI_Lower", "numeric")
+  out_hi_dbl   <- get_col_or_na(data_tb, "Outcome_CI_Upper", "numeric")
+  out_meas_chr <- stringr::str_to_upper(stringr::str_trim(
+    dplyr::coalesce(get_col_or_na(data_tb, "Outcome_Measure", "character"), "")
+  ))
+  
+  work_tb <- data_tb %>%
+    dplyr::mutate(
+      .stat_chr          = stringr::str_to_upper(stringr::str_trim(
+        dplyr::coalesce(get_col_or_na(., "Statistic_Type", "character"), "")
+      )),
+      .ce_status_chr     = stringr::str_to_lower(stringr::str_trim(
+        dplyr::coalesce(get_col_or_na(., "Cost_Effectiveness_Status", "character"), "")
+      )),
+      .ce_val_dbl        = get_col_or_na(., "Cost_Effectiveness_Value", "numeric"),
+      .ce_lo_dbl         = get_col_or_na(., "CE_CI_Lower", "numeric"),
+      .ce_hi_dbl         = get_col_or_na(., "CE_CI_Upper", "numeric"),
+      .study_wtp_aud_dbl = get_col_or_na(., "Study_WTP_AUD", "numeric"),
+      .conv_wtp_aud_dbl  = get_col_or_na(., "Converted_WTP_AUD", "numeric"),
+      .prob_ce_dbl       = prob_ce_dbl,
+      .has_prob_lgl      = !is.na(.data$.prob_ce_dbl),
+      .has_ce_ci_lgl     = !is.na(.data$.ce_lo_dbl) & !is.na(.data$.ce_hi_dbl),
+      .inc_cost_dbl      = get_col_or_na(., "Incremental_Cost", "numeric"),
+      .inc_out_dbl       = get_col_or_na(., "Incremental_Outcome", "numeric"),
+      .is_intl_lgl       = dplyr::coalesce(get_col_or_na(., "Is_International", "logical"), FALSE),
+      .sw_quad_lgl       = dplyr::coalesce(get_col_or_na(., "SW_Quadrant", "logical"), FALSE),
+      .use_sec_b_lgl     = dplyr::coalesce(get_col_or_na(., "Use_Section_B_Manual", "logical"), FALSE),
+      .nat_out_lgl       = !.data$.stat_chr %in% c("ICER", "INMB", "NMB", "ROI") &
+        !out_meas_chr %in% c("QALY", "QALYS", "DALY", "DALYS"),
+      .use_sec_c_lgl     = dplyr::coalesce(get_col_or_na(., "Use_Section_C_Natural", "logical"), FALSE) | .data$.nat_out_lgl,
+      .cost_dir_chr      = dplyr::case_when(
+        (!is.na(cost_p_dbl) & cost_p_dbl < 0.05) | get_ci_excludes_zero(cost_lo_dbl, cost_hi_dbl) ~ dplyr::case_when(
+          !is.na(.data$.inc_cost_dbl) & .data$.inc_cost_dbl < 0 ~ "lower",
+          !is.na(.data$.inc_cost_dbl) & .data$.inc_cost_dbl > 0 ~ "higher",
+          !is.na(cost_hi_dbl) & cost_hi_dbl < 0 ~ "lower",
+          !is.na(cost_lo_dbl) & cost_lo_dbl > 0 ~ "higher",
+          TRUE ~ "ns"
+        ),
+        TRUE ~ "ns"
+      ),
+      .qaly_dir_chr      = dplyr::case_when(
+        (!is.na(out_p_dbl) & out_p_dbl < 0.05) | get_ci_excludes_zero(out_lo_dbl, out_hi_dbl) ~ dplyr::case_when(
+          !is.na(.data$.inc_out_dbl) & .data$.inc_out_dbl > 0 ~ "higher",
+          !is.na(.data$.inc_out_dbl) & .data$.inc_out_dbl < 0 ~ "lower",
+          !is.na(out_lo_dbl) & out_lo_dbl > 0 ~ "higher",
+          !is.na(out_hi_dbl) & out_hi_dbl < 0 ~ "lower",
+          TRUE ~ "ns"
+        ),
+        TRUE ~ "ns"
+      )
+    )
+  
+  sec_a_chr <- make_sec_a_ce_chr(
+    work_tb           = work_tb,
+    t_low_aud_1L_dbl  = t_low_aud_1L_dbl,
+    t_high_aud_1L_dbl = t_high_aud_1L_dbl,
+    prob_cut_1L_dbl   = prob_cut_1L_dbl
+  )
+  sec_b_chr <- make_sec_b_ce_chr(work_tb = work_tb)
+  sec_c_chr <- make_sec_c_ce_chr(work_tb = work_tb)
+  
+  base_class_chr <- dplyr::case_when(
+    work_tb$.use_sec_b_lgl ~ sec_b_chr,
+    work_tb$.use_sec_c_lgl ~ sec_c_chr,
+    TRUE                   ~ sec_a_chr
+  )
+  
+  final_class_chr <- make_sec_d_ce_chr(
+    work_tb           = work_tb,
+    base_class_chr    = base_class_chr,
+    t_low_aud_1L_dbl  = t_low_aud_1L_dbl,
+    t_high_aud_1L_dbl = t_high_aud_1L_dbl,
+    wtp_aud_1L_dbl    = wtp_aud_1L_dbl,
+    prob_cut_1L_dbl   = prob_cut_1L_dbl
+  )
+  
+  data_tb %>%
+    dplyr::mutate(
+      CE_Classification       = final_class_chr,
+      CE_Needs_Escalation_lgl = stringr::str_detect(
+        dplyr::coalesce(final_class_chr, ""),
+        "judgement call|check with|Uncertain|Check calculated ICER"
+      )
+    )
+}
 add_prefix_text <- function(
     extracted_chr,
     prefix_chr
@@ -867,6 +967,31 @@ get_clean_temporal_segment <- function(
   
   out_chr
   
+}
+get_col_or_na <- function(data_tb, col_name_1L_chr, type_1L_chr = c("character", "numeric", "logical")) {
+  type_1L_chr <- match.arg(type_1L_chr)
+  if (col_name_1L_chr %in% names(data_tb)) {
+    col_val <- data_tb[[col_name_1L_chr]]
+    if (type_1L_chr == "character") return(as.character(col_val))
+    if (type_1L_chr == "numeric")   return(suppressWarnings(as.numeric(col_val)))
+    if (type_1L_chr == "logical")   return(as.logical(col_val))
+  }
+  switch(
+    type_1L_chr,
+    character = rep(NA_character_, nrow(data_tb)),
+    numeric   = rep(NA_real_, nrow(data_tb)),
+    logical   = rep(FALSE, nrow(data_tb))
+  )
+}
+
+get_ci_excludes_zero <- function(lower_dbl, upper_dbl) {
+  !is.na(lower_dbl) & !is.na(upper_dbl) &
+    ((lower_dbl > 0 & upper_dbl > 0) | (lower_dbl < 0 & upper_dbl < 0))
+}
+
+get_ci_crosses_zero <- function(lower_dbl, upper_dbl) {
+  !is.na(lower_dbl) & !is.na(upper_dbl) &
+    ((lower_dbl < 0 & upper_dbl > 0) | (lower_dbl > 0 & upper_dbl < 0))
 }
 get_comparison_components <- function(comparison_label_chr) {
   
@@ -2856,6 +2981,22 @@ get_ontology_perspective_chr <- function(x, ontology_ls = make_he_extraction_ont
   }
   NA_character_
 }
+get_optional_vec <- function(data_tb, candidate_nms_chr, type_1L_chr = c("character", "numeric", "logical")) {
+  type_1L_chr <- match.arg(type_1L_chr)
+  matched_nm_1L_chr <- intersect(candidate_nms_chr, names(data_tb))[1]
+  if (!is.na(matched_nm_1L_chr)) {
+    val <- data_tb[[matched_nm_1L_chr]]
+    if (type_1L_chr == "character") return(as.character(val))
+    if (type_1L_chr == "numeric")   return(suppressWarnings(as.numeric(val)))
+    if (type_1L_chr == "logical")   return(as.logical(val))
+  }
+  switch(
+    type_1L_chr,
+    character = rep(NA_character_, nrow(data_tb)),
+    numeric   = rep(NA_real_, nrow(data_tb)),
+    logical   = rep(FALSE, nrow(data_tb))
+  )
+}
 get_outcome_blocks <- function(
     text_chr,
     outcome_patterns_ls,
@@ -4575,7 +4716,70 @@ get_uncertainty_bounds_from_text <- function(text_chr) {
     CI_Upper_Status = hi_ls$status
   )
 }
-
+get_vec_or_na <- function(data_tb, col_name_1L_chr, type_1L_chr = c("character", "numeric")) {
+  type_1L_chr <- match.arg(type_1L_chr)
+  if (col_name_1L_chr %in% names(data_tb)) {
+    val <- data_tb[[col_name_1L_chr]]
+    if (type_1L_chr == "character") return(as.character(val))
+    if (type_1L_chr == "numeric")   return(suppressWarnings(as.numeric(val)))
+  }
+  if (type_1L_chr == "character") rep(NA_character_, nrow(data_tb)) else rep(NA_real_, nrow(data_tb))
+}
+make_ce_classification_summary_tb <- function(classified_tb) {
+  classified_tb %>%
+    dplyr::count(
+      .data$CE_Classification,
+      .data$CE_Needs_Escalation_lgl,
+      name = "n_rows"
+    ) %>%
+    dplyr::mutate(
+      pct_dbl = round(100 * .data$n_rows / sum(.data$n_rows), 1)
+    ) %>%
+    dplyr::arrange(dplyr::desc(.data$n_rows))
+}
+make_ce_ready_input_tb <- function(data_tb) {
+  # Detect international status from Country or currency if Is_International is absent
+  country_chr <- stringr::str_to_lower(stringr::str_trim(
+    dplyr::coalesce(get_optional_vec(data_tb, c("Country", "Study_Country"), "character"), "")
+  ))
+  curr_chr <- stringr::str_to_upper(stringr::str_trim(
+    dplyr::coalesce(get_optional_vec(data_tb, c("Source_Currency", "Currency"), "character"), "")
+  ))
+  
+  inferred_intl_lgl <- dplyr::if_else(
+    nzchar(country_chr),
+    !stringr::str_detect(country_chr, "australia"),
+    dplyr::if_else(nzchar(curr_chr), curr_chr != "AUD", FALSE)
+  )
+  
+  data_tb %>%
+    dplyr::mutate(
+      CE_Probability = dplyr::coalesce(
+        get_optional_vec(., c("CE_Probability", "Prob_CE", "Probability_CE", "CE_Prob"), "numeric"),
+        NA_real_
+      ),
+      Is_International = dplyr::coalesce(
+        get_optional_vec(., c("Is_International", "International_lgl"), "logical"),
+        inferred_intl_lgl
+      ),
+      Converted_AUD_Threshold = dplyr::coalesce(
+        get_optional_vec(., c("Converted_AUD_Threshold", "Threshold_AUD", "CE_Threshold_AUD"), "numeric"),
+        NA_real_
+      ),
+      SW_Quadrant = dplyr::coalesce(
+        get_optional_vec(., c("SW_Quadrant", "SW_Quadrant_lgl"), "logical"),
+        FALSE
+      ),
+      Cost_P_Value = dplyr::coalesce(
+        get_optional_vec(., c("Cost_P_Value", "Cost_p_val", "Cost_P"), "numeric"),
+        NA_real_
+      ),
+      Outcome_P_Value = dplyr::coalesce(
+        get_optional_vec(., c("Outcome_P_Value", "Outcome_p_val", "Outcome_P"), "numeric"),
+        NA_real_
+      )
+    )
+}
 
 make_ce_source_comparison_tb <- function(
     master_tb,
@@ -6408,6 +6612,47 @@ make_new_data_diagnostics_ls <- function(pipe_res) {
       dplyr::filter(.data$Audit_Status != "OK" | is.na(.data$Audit_Status))
   )
 }
+make_non_aus_intl_tb <- function(data_tb) {
+  country_chr <- stringr::str_to_lower(stringr::str_trim(
+    dplyr::coalesce(get_optional_vec(data_tb, c("Country", "Study_Country"), "character"), "")
+  ))
+  curr_chr <- stringr::str_to_upper(stringr::str_trim(
+    dplyr::coalesce(get_optional_vec(data_tb, c("Source_Currency", "Currency"), "character"), "")
+  ))
+  
+  # International = any study whose Country is present and not Australia
+  # (fallback to Source_Currency != "AUD" only when Country is blank)
+  is_intl_lgl <- dplyr::case_when(
+    nzchar(country_chr) ~ !stringr::str_detect(country_chr, "\\baustralia\\b"),
+    nzchar(curr_chr)    ~ curr_chr != "AUD",
+    TRUE                ~ FALSE
+  )
+  
+  data_tb %>%
+    dplyr::mutate(
+      Is_International = is_intl_lgl,
+      CE_Probability = dplyr::coalesce(
+        get_optional_vec(., c("CE_Probability", "Prob_CE", "Probability_CE", "CE_Prob"), "numeric"),
+        NA_real_
+      ),
+      Converted_AUD_Threshold = dplyr::coalesce(
+        get_optional_vec(., c("Converted_AUD_Threshold", "Threshold_AUD", "CE_Threshold_AUD"), "numeric"),
+        NA_real_
+      ),
+      SW_Quadrant = dplyr::coalesce(
+        get_optional_vec(., c("SW_Quadrant", "SW_Quadrant_lgl"), "logical"),
+        FALSE
+      ),
+      Cost_P_Value = dplyr::coalesce(
+        get_optional_vec(., c("Cost_P_Value", "Cost_p_val", "Cost_P"), "numeric"),
+        NA_real_
+      ),
+      Outcome_P_Value = dplyr::coalesce(
+        get_optional_vec(., c("Outcome_P_Value", "Outcome_p_val", "Outcome_P"), "numeric"),
+        NA_real_
+      )
+    )
+}
 make_paper_conversion_tb <- function(
     study_meta_tb,
     macro_index_tb,
@@ -7862,7 +8107,134 @@ make_scaled_numeric_values <- function(
   multipliers_dbl[is.na(multipliers_dbl)] <- 1
   values_dbl * multipliers_dbl
 }
+make_sec_a_ce_chr <- function(
+    work_tb,
+    t_low_aud_1L_dbl  = 64000,
+    t_high_aud_1L_dbl = 96000,
+    prob_cut_1L_dbl   = 0.60
+) {
+  wtp_ref_dbl <- dplyr::coalesce(work_tb$.study_wtp_aud_dbl, work_tb$.ce_val_dbl)
+  
+  dplyr::case_when(
+    # ROI (no uncertainty reported)
+    work_tb$.stat_chr == "ROI" & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl > 1 &
+      (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl) ~
+      "Read paper and make judgement call, check with CM if still unsure",
+    work_tb$.stat_chr == "ROI" & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl < 1 &
+      (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl) ~
+      "Not CE",
+    
+    # iNMB / NMB
+    work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl > 0 &
+      get_ci_excludes_zero(work_tb$.ce_lo_dbl, work_tb$.ce_hi_dbl) ~ "CE",
+    work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl < 0 &
+      get_ci_excludes_zero(work_tb$.ce_lo_dbl, work_tb$.ce_hi_dbl) ~ "Not CE",
+    work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) &
+      get_ci_crosses_zero(work_tb$.ce_lo_dbl, work_tb$.ce_hi_dbl) ~ "Uncertain",
+    work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) &
+      (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl) ~ "Uncertain",
+    
+    # Dominated / Dominant ICERs
+    work_tb$.stat_chr == "ICER" & work_tb$.ce_status_chr == "dominated" ~ "Not CE",
+    work_tb$.stat_chr == "ICER" & work_tb$.sw_quad_lgl & !is.na(wtp_ref_dbl) &
+      wtp_ref_dbl > t_low_aud_1L_dbl ~ "CE",
+    work_tb$.stat_chr == "ICER" & work_tb$.sw_quad_lgl & !is.na(wtp_ref_dbl) &
+      wtp_ref_dbl < t_low_aud_1L_dbl ~ "Not CE",
+    
+    # Threshold band < A$64,000 or Dominant
+    work_tb$.stat_chr == "ICER" &
+      (work_tb$.ce_status_chr == "dominant" | (!is.na(wtp_ref_dbl) & wtp_ref_dbl < t_low_aud_1L_dbl)) ~
+      dplyr::case_when(
+        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl ~ "CE",
+        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl  ~ "Uncertain",
+        work_tb$.has_ce_ci_lgl & work_tb$.ce_hi_dbl < t_low_aud_1L_dbl ~ "CE",
+        work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl >= t_low_aud_1L_dbl &
+          work_tb$.ce_hi_dbl <= t_high_aud_1L_dbl ~ "Marginally CE",
+        work_tb$.has_ce_ci_lgl & work_tb$.ce_hi_dbl > t_high_aud_1L_dbl ~ "Uncertain",
+        TRUE ~ "Uncertain"
+      ),
+    
+    # Threshold band A$64,000 - A$96,000
+    work_tb$.stat_chr == "ICER" & !is.na(wtp_ref_dbl) &
+      wtp_ref_dbl >= t_low_aud_1L_dbl & wtp_ref_dbl <= t_high_aud_1L_dbl ~
+      dplyr::case_when(
+        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl ~ "Marginally CE",
+        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl  ~ "Uncertain",
+        work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl >= t_low_aud_1L_dbl &
+          work_tb$.ce_hi_dbl <= t_high_aud_1L_dbl ~ "Marginally CE",
+        work_tb$.has_ce_ci_lgl & work_tb$.ce_hi_dbl > t_high_aud_1L_dbl ~ "Uncertain",
+        TRUE ~ "Uncertain"
+      ),
+    
+    # Above A$96,000
+    work_tb$.stat_chr == "ICER" & !is.na(wtp_ref_dbl) & wtp_ref_dbl > t_high_aud_1L_dbl ~
+      dplyr::case_when(
+        work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl > t_high_aud_1L_dbl ~ "Not CE",
+        work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl < prob_cut_1L_dbl  ~ "Not CE",
+        (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl)              ~ "Not CE",
+        TRUE ~ "Uncertain"
+      ),
+    
+    TRUE ~ NA_character_
+  )
+}
 
+make_sec_b_ce_chr <- function(work_tb) {
+  dplyr::case_when(
+    work_tb$.cost_dir_chr == "lower" & work_tb$.qaly_dir_chr == "higher" ~ "CE (Dominant)",
+    work_tb$.cost_dir_chr == "lower" & work_tb$.qaly_dir_chr == "ns"     ~ "CE (cost-saving)",
+    work_tb$.cost_dir_chr == "higher" & work_tb$.qaly_dir_chr == "lower" ~ "Not CE (Dominated)",
+    work_tb$.cost_dir_chr == "higher" & work_tb$.qaly_dir_chr == "higher" ~
+      "Check calculated ICER if >/< thresholds",
+    work_tb$.cost_dir_chr == "ns" & work_tb$.qaly_dir_chr == "ns"         ~ "Uncertain",
+    work_tb$.cost_dir_chr == "ns" & work_tb$.qaly_dir_chr == "higher"     ~ "CE",
+    work_tb$.cost_dir_chr == "ns" & work_tb$.qaly_dir_chr == "lower"      ~ "Not CE",
+    TRUE ~ NA_character_
+  )
+}
+
+make_sec_c_ce_chr <- function(work_tb) {
+  dplyr::case_when(
+    work_tb$.ce_status_chr == "dominant"  ~ "CE",
+    work_tb$.ce_status_chr == "dominated" ~ "Not CE",
+    TRUE ~ "Uncertain"
+  )
+}
+
+make_sec_d_ce_chr <- function(
+    work_tb,
+    base_class_chr,
+    t_low_aud_1L_dbl  = 64000,
+    t_high_aud_1L_dbl = 96000,
+    wtp_aud_1L_dbl    = 96000,
+    prob_cut_1L_dbl   = 0.60
+) {
+  # Row-level study-specific / converted WTP threshold in AUD (falls back to scalar wtp_aud_1L_dbl)
+  wtp_aud_dbl <- dplyr::coalesce(
+    work_tb$.conv_wtp_aud_dbl,
+    work_tb$.study_wtp_aud_dbl,
+    wtp_aud_1L_dbl
+  )
+  
+  dplyr::case_when(
+    work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl > t_high_aud_1L_dbl &
+      work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) &
+      work_tb$.ce_val_dbl > 0 & get_ci_excludes_zero(work_tb$.ce_lo_dbl, work_tb$.ce_hi_dbl) ~
+      "Read paper and make judgement call, check with CM if still unsure",
+    
+    work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl > t_high_aud_1L_dbl &
+      work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl ~
+      "Judgement call, check with Cathy",
+    
+    work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_1L_dbl > t_high_aud_1L_dbl ~
+      "Not CE",
+    
+    work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl < t_high_aud_1L_dbl ~
+      base_class_chr,
+    
+    TRUE ~ base_class_chr
+  )
+}
 make_stage1_master_ls <- function(
     updated_inputs_ls,
     config_ls = make_he_pipeline_config_ls()
@@ -9093,6 +9465,78 @@ make_study_meta_tb <- function(
   }
   
   out_tb
+}
+make_styled_9col_report_tb <- function(classified_tb) {
+  author_yr_chr <- dplyr::coalesce(
+    get_vec_or_na(classified_tb, "Author_Year", "character"),
+    get_vec_or_na(classified_tb, "Author_Year_meta", "character"),
+    ""
+  )
+  
+  author_parsed_chr <- dplyr::coalesce(
+    get_vec_or_na(classified_tb, ".author_parsed", "character"),
+    get_vec_or_na(classified_tb, "Author", "character"),
+    stringr::str_trim(stringr::str_remove(author_yr_chr, "[,\\s(]*\\b(19|20)\\d{2}\\b.*$"))
+  )
+  
+  yr_parsed_int <- dplyr::coalesce(
+    suppressWarnings(as.integer(get_vec_or_na(classified_tb, ".yr_parsed", "numeric"))),
+    suppressWarnings(as.integer(get_vec_or_na(classified_tb, "Publication_Year", "numeric"))),
+    suppressWarnings(as.integer(stringr::str_extract(author_yr_chr, "\\b(19|20)\\d{2}\\b")))
+  )
+  
+  ce_status_chr <- get_vec_or_na(classified_tb, "Cost_Effectiveness_Status", "character")
+  ce_val_num    <- get_vec_or_na(classified_tb, "Cost_Effectiveness_Value", "numeric")
+  ce_res_chr    <- dplyr::coalesce(
+    get_vec_or_na(classified_tb, ".ce_result", "character"),
+    dplyr::case_when(
+      ce_status_chr %in% c("Dominant", "Dominated") ~ ce_status_chr,
+      !is.na(ce_val_num) ~ as.character(signif(ce_val_num, 5)),
+      TRUE ~ dplyr::coalesce(ce_status_chr, NA_character_)
+    )
+  )
+  
+  cost_lo_num <- get_vec_or_na(classified_tb, "Cost_CI_Lower", "numeric")
+  cost_hi_num <- get_vec_or_na(classified_tb, "Cost_CI_Upper", "numeric")
+  out_lo_num  <- get_vec_or_na(classified_tb, "Outcome_CI_Lower", "numeric")
+  out_hi_num  <- get_vec_or_na(classified_tb, "Outcome_CI_Upper", "numeric")
+  class_chr   <- get_vec_or_na(classified_tb, "CE_Classification", "character")
+  
+  classified_tb %>%
+    dplyr::transmute(
+      Paper_id = get_vec_or_na(., "Paper_id", "character"),
+      Author = author_parsed_chr,
+      Publication_Year = yr_parsed_int,
+      Intervention = get_vec_or_na(., "Final_Intervention", "character"),
+      Comparator = get_vec_or_na(., "Final_Comparator", "character"),
+      Time_Horizon = get_vec_or_na(., "Time_Horizon", "character"),
+      Cost = get_vec_or_na(., "Incremental_Cost", "numeric"),
+      Outcome = get_vec_or_na(., "Incremental_Outcome", "numeric"),
+      Cost_Effectiveness_Result = ce_res_chr,
+      # Hidden helper columns for graduated green/red styling
+      .cost_shade = dplyr::case_when(
+        !is.na(cost_lo_num) & !is.na(cost_hi_num) &
+          cost_lo_num < 0 & cost_hi_num < 0 ~ "green_high",
+        !is.na(cost_lo_num) & !is.na(cost_hi_num) &
+          cost_lo_num > 0 & cost_hi_num > 0 ~ "red_high",
+        TRUE ~ "none"
+      ),
+      .out_shade = dplyr::case_when(
+        !is.na(out_lo_num) & !is.na(out_hi_num) &
+          out_lo_num > 0 & out_hi_num > 0 ~ "green_high",
+        !is.na(out_lo_num) & !is.na(out_hi_num) &
+          out_lo_num < 0 & out_hi_num < 0 ~ "red_high",
+        TRUE ~ "none"
+      ),
+      .ce_shade = dplyr::case_when(
+        class_chr %in% c("CE", "CE (Dominant)", "CE (cost-saving)") ~ "green_high",
+        class_chr == "Marginally CE"                                  ~ "green_mod",
+        class_chr %in% c("Not CE", "Not CE (Dominated)")              ~ "red_high",
+        !is.na(class_chr) & nzchar(class_chr)                         ~ "red_mod",
+        TRUE                                                          ~ "none"
+      ),
+      .ce_class_label = class_chr
+    )
 }
 make_unmatched_ext_audit_tb <- function(master_ci_tb, ext_cost_out_tb) {
   attached_lines_chr <- unique(stats::na.omit(c(
@@ -13932,6 +14376,104 @@ validate_pipeline_regression <- function(
     
   )
   
+}
+write_ce_9col_html_report <- function(
+    classified_tb,
+    out_dir_1L_chr,
+    file_name_1L_chr = "value_catalogue_v0_5_9col_classified.html"
+) {
+  dir.create(out_dir_1L_chr, showWarnings = FALSE, recursive = TRUE)
+  report_tb <- make_styled_9col_report_tb(classified_tb)
+  
+  # Keep only the 9 visible columns in the exported table while using helper columns for styling
+  visible_9col_tb <- report_tb %>%
+    dplyr::select(
+      "Paper_id", "Author", "Publication_Year", "Intervention", "Comparator",
+      "Time_Horizon", "Cost", "Outcome", "Cost_Effectiveness_Result"
+    )
+  
+  hidden_idx_vec <- which(
+    names(report_tb) %in% c(".cost_shade", ".out_shade", ".ce_shade", ".ce_class_label")
+  ) - 1L
+  
+  dt_widget <- DT::datatable(
+    report_tb,
+    filter = "top",
+    extensions = "Buttons",
+    options = list(
+      pageLength = 25,
+      dom = "Bfrtip",
+      buttons = list("copy", "csv", "excel", "colvis"),
+      scrollX = TRUE,
+      columnDefs = list(
+        list(visible = FALSE, targets = hidden_idx_vec)
+      )
+    ),
+    rownames = FALSE
+  ) %>%
+    DT::formatStyle(
+      "Cost",
+      valueColumns = ".cost_shade",
+      backgroundColor = DT::styleEqual(
+        c("green_high", "red_high", "none"),
+        c("#bbf7d0", "#fecaca", NA)
+      ),
+      color = DT::styleEqual(
+        c("green_high", "red_high", "none"),
+        c("#14532d", "#7f1d1d", NA)
+      ),
+      fontWeight = DT::styleEqual(
+        c("green_high", "red_high", "none"),
+        c("600", "600", "400")
+      )
+    ) %>%
+    DT::formatStyle(
+      "Outcome",
+      valueColumns = ".out_shade",
+      backgroundColor = DT::styleEqual(
+        c("green_high", "red_high", "none"),
+        c("#bbf7d0", "#fecaca", NA)
+      ),
+      color = DT::styleEqual(
+        c("green_high", "red_high", "none"),
+        c("#14532d", "#7f1d1d", NA)
+      ),
+      fontWeight = DT::styleEqual(
+        c("green_high", "red_high", "none"),
+        c("600", "600", "400")
+      )
+    ) %>%
+    DT::formatStyle(
+      "Cost_Effectiveness_Result",
+      valueColumns = ".ce_shade",
+      backgroundColor = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("#bbf7d0", "#dcfce7", "#fecaca", "#fee2e2", NA)
+      ),
+      color = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("#14532d", "#166534", "#7f1d1d", "#991b1b", NA)
+      ),
+      fontWeight = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("700", "600", "700", "500", "400")
+      )
+    )
+  
+  out_file_1L_chr <- file.path(out_dir_1L_chr, file_name_1L_chr)
+  htmlwidgets::saveWidget(
+    widget = dt_widget,
+    file = out_file_1L_chr,
+    selfcontained = TRUE
+  )
+  invisible(out_file_1L_chr)
+}
+write_ce_classified_out <- function(classified_tb, summary_tb, out_dir_1L_chr, prefix_1L_chr = "value_catalogue_v0_5_classified") {
+  dir.create(out_dir_1L_chr, showWarnings = FALSE, recursive = TRUE)
+  readr::write_csv(classified_tb, file.path(out_dir_1L_chr, paste0(prefix_1L_chr, ".csv")))
+  saveRDS(classified_tb, file.path(out_dir_1L_chr, paste0(prefix_1L_chr, ".rds")))
+  readr::write_csv(summary_tb, file.path(out_dir_1L_chr, paste0(prefix_1L_chr, "_summary.csv")))
+  invisible(out_dir_1L_chr)
 }
 write_pruned_functions_file <- function(
     retire_map_tb,
