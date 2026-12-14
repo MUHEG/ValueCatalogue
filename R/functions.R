@@ -8,42 +8,42 @@ add_ce_classifications <- function(
 ) {
   stopifnot(is.data.frame(data_tb))
   
-  prob_raw_dbl <- get_col_or_na(data_tb, "CE_Probability", "numeric")
+  prob_raw_dbl <- get_vec_typed(data_tb, "CE_Probability", "numeric")
   prob_ce_dbl  <- dplyr::if_else(!is.na(prob_raw_dbl) & prob_raw_dbl > 1, prob_raw_dbl / 100, prob_raw_dbl)
-  cost_p_dbl   <- get_col_or_na(data_tb, "Cost_P_Value", "numeric")
-  cost_lo_dbl  <- get_col_or_na(data_tb, "Cost_CI_Lower", "numeric")
-  cost_hi_dbl  <- get_col_or_na(data_tb, "Cost_CI_Upper", "numeric")
-  out_p_dbl    <- get_col_or_na(data_tb, "Outcome_P_Value", "numeric")
-  out_lo_dbl   <- get_col_or_na(data_tb, "Outcome_CI_Lower", "numeric")
-  out_hi_dbl   <- get_col_or_na(data_tb, "Outcome_CI_Upper", "numeric")
+  cost_p_dbl   <- get_vec_typed(data_tb, "Cost_P_Value", "numeric")
+  cost_lo_dbl  <- get_vec_typed(data_tb, "Cost_CI_Lower", "numeric")
+  cost_hi_dbl  <- get_vec_typed(data_tb, "Cost_CI_Upper", "numeric")
+  out_p_dbl    <- get_vec_typed(data_tb, "Outcome_P_Value", "numeric")
+  out_lo_dbl   <- get_vec_typed(data_tb, "Outcome_CI_Lower", "numeric")
+  out_hi_dbl   <- get_vec_typed(data_tb, "Outcome_CI_Upper", "numeric")
   out_meas_chr <- stringr::str_to_upper(stringr::str_trim(
-    dplyr::coalesce(get_col_or_na(data_tb, "Outcome_Measure", "character"), "")
+    dplyr::coalesce(get_vec_typed(data_tb, "Outcome_Measure", "character"), "")
   ))
   
   work_tb <- data_tb %>%
     dplyr::mutate(
       .stat_chr          = stringr::str_to_upper(stringr::str_trim(
-        dplyr::coalesce(get_col_or_na(., "Statistic_Type", "character"), "")
+        dplyr::coalesce(get_vec_typed(., "Statistic_Type", "character"), "")
       )),
       .ce_status_chr     = stringr::str_to_lower(stringr::str_trim(
-        dplyr::coalesce(get_col_or_na(., "Cost_Effectiveness_Status", "character"), "")
+        dplyr::coalesce(get_vec_typed(., "Cost_Effectiveness_Status", "character"), "")
       )),
-      .ce_val_dbl        = get_col_or_na(., "Cost_Effectiveness_Value", "numeric"),
-      .ce_lo_dbl         = get_col_or_na(., "CE_CI_Lower", "numeric"),
-      .ce_hi_dbl         = get_col_or_na(., "CE_CI_Upper", "numeric"),
-      .study_wtp_aud_dbl = get_col_or_na(., "Study_WTP_AUD", "numeric"),
-      .conv_wtp_aud_dbl  = get_col_or_na(., "Converted_WTP_AUD", "numeric"),
+      .ce_val_dbl        = get_vec_typed(., "Cost_Effectiveness_Value", "numeric"),
+      .ce_lo_dbl         = get_vec_typed(., "CE_CI_Lower", "numeric"),
+      .ce_hi_dbl         = get_vec_typed(., "CE_CI_Upper", "numeric"),
+      .study_wtp_aud_dbl = get_vec_typed(., "Study_WTP_AUD", "numeric"),
+      .conv_wtp_aud_dbl  = get_vec_typed(., "Converted_WTP_AUD", "numeric"),
       .prob_ce_dbl       = prob_ce_dbl,
       .has_prob_lgl      = !is.na(.data$.prob_ce_dbl),
       .has_ce_ci_lgl     = !is.na(.data$.ce_lo_dbl) & !is.na(.data$.ce_hi_dbl),
-      .inc_cost_dbl      = get_col_or_na(., "Incremental_Cost", "numeric"),
-      .inc_out_dbl       = get_col_or_na(., "Incremental_Outcome", "numeric"),
-      .is_intl_lgl       = dplyr::coalesce(get_col_or_na(., "Is_International", "logical"), FALSE),
-      .sw_quad_lgl       = dplyr::coalesce(get_col_or_na(., "SW_Quadrant", "logical"), FALSE),
-      .use_sec_b_lgl     = dplyr::coalesce(get_col_or_na(., "Use_Section_B_Manual", "logical"), FALSE),
+      .inc_cost_dbl      = get_vec_typed(., "Incremental_Cost", "numeric"),
+      .inc_out_dbl       = get_vec_typed(., "Incremental_Outcome", "numeric"),
+      .is_intl_lgl       = get_vec_typed(., "Is_International", "logical"),
+      .sw_quad_lgl       = get_vec_typed(., "SW_Quadrant", "logical"),
+      .use_sec_b_lgl     = get_vec_typed(., "Use_Section_B_Manual", "logical"),
       .nat_out_lgl       = !.data$.stat_chr %in% c("ICER", "INMB", "NMB", "ROI") &
         !out_meas_chr %in% c("QALY", "QALYS", "DALY", "DALYS"),
-      .use_sec_c_lgl     = dplyr::coalesce(get_col_or_na(., "Use_Section_C_Natural", "logical"), FALSE) | .data$.nat_out_lgl,
+      .use_sec_c_lgl     = get_vec_typed(., "Use_Section_C_Natural", "logical") | .data$.nat_out_lgl,
       .cost_dir_chr      = dplyr::case_when(
         (!is.na(cost_p_dbl) & cost_p_dbl < 0.05) | get_ci_excludes_zero(cost_lo_dbl, cost_hi_dbl) ~ dplyr::case_when(
           !is.na(.data$.inc_cost_dbl) & .data$.inc_cost_dbl < 0 ~ "lower",
@@ -66,14 +66,9 @@ add_ce_classifications <- function(
       )
     )
   
-  sec_a_chr <- make_sec_a_ce_chr(
-    work_tb           = work_tb,
-    t_low_aud_1L_dbl  = t_low_aud_1L_dbl,
-    t_high_aud_1L_dbl = t_high_aud_1L_dbl,
-    prob_cut_1L_dbl   = prob_cut_1L_dbl
-  )
-  sec_b_chr <- make_sec_b_ce_chr(work_tb = work_tb)
-  sec_c_chr <- make_sec_c_ce_chr(work_tb = work_tb)
+  sec_a_chr <- make_sec_a_ce_chr(work_tb, t_low_aud_1L_dbl, t_high_aud_1L_dbl, prob_cut_1L_dbl)
+  sec_b_chr <- make_sec_b_ce_chr(work_tb)
+  sec_c_chr <- make_sec_c_ce_chr(work_tb)
   
   base_class_chr <- dplyr::case_when(
     work_tb$.use_sec_b_lgl ~ sec_b_chr,
@@ -92,6 +87,7 @@ add_ce_classifications <- function(
   
   data_tb %>%
     dplyr::mutate(
+      data_tb,
       CE_Classification       = final_class_chr,
       CE_Needs_Escalation_lgl = stringr::str_detect(
         dplyr::coalesce(final_class_chr, ""),
@@ -154,6 +150,102 @@ add_prefix_text <- function(
     
   )
   
+}
+add_study_classifications <- function(data_tb, class_meta_tb) {
+  stopifnot(is.data.frame(data_tb))
+  if (is.null(class_meta_tb) || nrow(class_meta_tb) == 0L) {
+    return(data_tb)
+  }
+  
+  meta_clean_tb <- make_clean_class_meta_tb(class_meta_tb)
+  
+  base_tb <- data_tb %>%
+    dplyr::mutate(
+      Paper_id = stringr::str_trim(as.character(get_vec_typed(., "Paper_id", "character"))),
+      .row_uid_int = dplyr::row_number(),
+      .inter_clean = make_clean_inter_txt(get_vec_typed(., "Final_Intervention", "character"))
+    )
+  
+  joined_tb <- dplyr::left_join(
+    base_tb,
+    meta_clean_tb,
+    by = "Paper_id",
+    suffix = c("", "_class"),
+    relationship = "many-to-many"
+  )
+  
+  inter_base_chr  <- get_vec_typed(joined_tb, ".inter_clean", "character")
+  inter_class_chr <- get_vec_typed(joined_tb, ".inter_clean_class", "character")
+  
+  tok_x_ls <- get_inter_tokens(inter_base_chr)
+  tok_y_ls <- get_inter_tokens(inter_class_chr)
+  
+  overlap_dbl <- purrr::map2_dbl(tok_x_ls, tok_y_ls, function(x_vec, y_vec) {
+    if (length(x_vec) == 0L || length(y_vec) == 0L) return(0)
+    length(intersect(x_vec, y_vec)) / min(length(x_vec), length(y_vec))
+  })
+  
+  scored_tb <- joined_tb %>%
+    dplyr::mutate(
+      .inter_base_chk  = inter_base_chr,
+      .inter_class_chk = inter_class_chr,
+      .tok_overlap     = overlap_dbl,
+      .match_score = dplyr::case_when(
+        is.na(.data$Class_PF_Category) ~ 0,
+        nzchar(.data$.inter_base_chk) & nzchar(.data$.inter_class_chk) &
+          (stringr::str_detect(.data$.inter_class_chk, stringr::fixed(.data$.inter_base_chk)) |
+             stringr::str_detect(.data$.inter_base_chk, stringr::fixed(.data$.inter_class_chk))) ~ 10 + .data$.tok_overlap,
+        .data$.tok_overlap >= 0.5 ~ 5 + .data$.tok_overlap,
+        TRUE ~ 1 + .data$.tok_overlap
+      )
+    ) %>%
+    dplyr::group_by(.data$.row_uid_int) %>%
+    dplyr::mutate(.best_score = max(.data$.match_score, na.rm = TRUE)) %>%
+    dplyr::ungroup() %>%
+    dplyr::filter(.data$.match_score == .data$.best_score)
+  
+  meta_cols_chr <- intersect(
+    c(
+      "Class_PF_Category", "Class_SPT_Code", "Class_Format_A",
+      "Class_Format_B", "Class_Deliverer", "Class_Comparator",
+      "Class_Pop_Age_Code", "Class_Pop_Other_Code",
+      "Class_Severity_Code", "Class_Disorder_Code",
+      "Class_Population", "Class_Flag"
+    ),
+    names(scored_tb)
+  )
+  
+  orig_cols_chr <- names(base_tb)[!names(base_tb) %in% c(".row_uid_int", ".inter_clean")]
+  
+  collapsed_tb <- scored_tb %>%
+    dplyr::group_by(.data$.row_uid_int) %>%
+    dplyr::summarise(
+      dplyr::across(dplyr::all_of(orig_cols_chr), ~ dplyr::first(.x)),
+      dplyr::across(
+        dplyr::all_of(meta_cols_chr),
+        ~ {
+          vals_chr <- unique(stats::na.omit(as.character(.x)))
+          vals_chr <- vals_chr[nzchar(vals_chr)]
+          if (length(vals_chr) == 0L) NA_character_ else paste(vals_chr, collapse = " | ")
+        }
+      ),
+      .groups = "drop"
+    ) %>%
+    dplyr::arrange(.data$.row_uid_int) %>%
+    dplyr::select(-dplyr::any_of(".row_uid_int"))
+  
+  if ("Country" %in% names(collapsed_tb) && "Class_Country" %in% names(scored_tb)) {
+    country_fill_chr <- scored_tb %>%
+      dplyr::group_by(.data$.row_uid_int) %>%
+      dplyr::summarise(.c = dplyr::first(stats::na.omit(as.character(.data$Class_Country))), .groups = "drop") %>%
+      dplyr::arrange(.data$.row_uid_int) %>%
+      dplyr::pull(.data$.c)
+    if (length(country_fill_chr) == nrow(collapsed_tb)) {
+      collapsed_tb$Country <- dplyr::coalesce(as.character(collapsed_tb$Country), country_fill_chr)
+    }
+  }
+  
+  collapsed_tb[, !duplicated(names(collapsed_tb)), drop = FALSE]
 }
 get_canonical_currency_chr <- function(curr_code_chr) {
   stringr::str_remove(as.character(curr_code_chr), "_BARE_DOLLAR$")
@@ -984,15 +1076,16 @@ get_col_or_na <- function(data_tb, col_name_1L_chr, type_1L_chr = c("character",
   )
 }
 
+get_ci_crosses_zero <- function(lower_dbl, upper_dbl) {
+  !is.na(lower_dbl) & !is.na(upper_dbl) &
+    ((lower_dbl < 0 & upper_dbl > 0) | (lower_dbl > 0 & upper_dbl < 0))
+}
+
 get_ci_excludes_zero <- function(lower_dbl, upper_dbl) {
   !is.na(lower_dbl) & !is.na(upper_dbl) &
     ((lower_dbl > 0 & upper_dbl > 0) | (lower_dbl < 0 & upper_dbl < 0))
 }
 
-get_ci_crosses_zero <- function(lower_dbl, upper_dbl) {
-  !is.na(lower_dbl) & !is.na(upper_dbl) &
-    ((lower_dbl < 0 & upper_dbl > 0) | (lower_dbl > 0 & upper_dbl < 0))
-}
 get_comparison_components <- function(comparison_label_chr) {
   
   split_chr <-
@@ -2353,7 +2446,19 @@ get_intervention_category_components <- function(
   
 }
 
-
+get_inter_tokens <- function(txt_chr) {
+  stop_vec <- c(
+    "the", "and", "for", "with", "plus", "to", "of", "in", "on", "a", "an",
+    "or", "by", "at", "from", "up", "over", "after", "care", "therapy",
+    "intervention", "program", "programme", "sessions", "session", "weekly",
+    "individual", "group", "online", "face", "to", "based", "guided", "led"
+  )
+  words_ls <- stringr::str_extract_all(txt_chr, "[a-z0-9]+")
+  lapply(words_ls, function(w_vec) {
+    w_vec <- unique(w_vec[nchar(w_vec) >= 2L & !(w_vec %in% stop_vec)])
+    w_vec
+  })
+}
 get_metric_uncertainty_bounds <- function(
     text_chr,
     metric_pattern_chr,
@@ -3752,6 +3857,27 @@ get_prefix_text <- function(
   )
   
 }
+get_raw_ce_inputs_ls <- function(config_ls) {
+  out_ls <- purrr::map2(
+    config_ls$file_names_chr,
+    config_ls$sheet_names_chr,
+    function(file_nm_1L_chr, sheet_nm_1L_chr) {
+      file_path_1L_chr <- file.path(config_ls$input_dir_1L_chr, "Cost_Effectiveness", file_nm_1L_chr)
+      if (stringr::str_ends(stringr::str_to_lower(file_nm_1L_chr), "\\.rds")) {
+        readRDS(file_path_1L_chr)
+      } else {
+        readxl::read_xlsx(file_path_1L_chr, sheet = sheet_nm_1L_chr)
+      }
+    }
+  )
+  names(out_ls) <- names(config_ls$file_names_chr) %||% config_ls$sheet_names_chr
+  stopifnot(
+    is.list(out_ls),
+    all(c("summary", "extended") %in% names(out_ls)),
+    nrow(out_ls$extended) > 0L
+  )
+  out_ls
+}
 
 get_result_intervention_label <- function(
     result_text_chr
@@ -4725,6 +4851,39 @@ get_vec_or_na <- function(data_tb, col_name_1L_chr, type_1L_chr = c("character",
   }
   if (type_1L_chr == "character") rep(NA_character_, nrow(data_tb)) else rep(NA_real_, nrow(data_tb))
 }
+get_vec_typed <- function(data_tb, col_name_1L_chr, type_1L_chr = c("character", "numeric", "integer", "logical")) {
+  type_1L_chr <- match.arg(type_1L_chr)
+  if (col_name_1L_chr %in% names(data_tb)) {
+    val <- data_tb[[col_name_1L_chr]]
+    return(switch(
+      type_1L_chr,
+      character = as.character(val),
+      numeric   = suppressWarnings(as.numeric(val)),
+      integer   = suppressWarnings(as.integer(val)),
+      logical   = as.logical(val)
+    ))
+  }
+  switch(
+    type_1L_chr,
+    character = rep(NA_character_, nrow(data_tb)),
+    numeric   = rep(NA_real_, nrow(data_tb)),
+    integer   = rep(NA_integer_, nrow(data_tb)),
+    logical   = rep(FALSE, nrow(data_tb))
+  )
+}
+make_all_pf_summaries_ls <- function(classified_tb) {
+  exp_tb <- if (exists("make_export_catalogue_tb", mode = "function")) {
+    make_export_catalogue_tb(classified_tb)
+  } else {
+    classified_tb
+  }
+  
+  list(
+    by_pf_cat = make_pf_summary_level_tb(exp_tb, c("PF_Category")),
+    by_pf_subcat = make_pf_summary_level_tb(exp_tb, c("PF_Category", "Sub_Category")),
+    by_pf_subcat_intervention = make_pf_summary_level_tb(exp_tb, c("PF_Category", "Sub_Category", "Intervention"))
+  )
+}
 make_ce_classification_summary_tb <- function(classified_tb) {
   classified_tb %>%
     dplyr::count(
@@ -4738,46 +4897,29 @@ make_ce_classification_summary_tb <- function(classified_tb) {
     dplyr::arrange(dplyr::desc(.data$n_rows))
 }
 make_ce_ready_input_tb <- function(data_tb) {
-  # Detect international status from Country or currency if Is_International is absent
   country_chr <- stringr::str_to_lower(stringr::str_trim(
-    dplyr::coalesce(get_optional_vec(data_tb, c("Country", "Study_Country"), "character"), "")
+    dplyr::coalesce(get_vec_typed(data_tb, "Country", "character"), "")
   ))
   curr_chr <- stringr::str_to_upper(stringr::str_trim(
-    dplyr::coalesce(get_optional_vec(data_tb, c("Source_Currency", "Currency"), "character"), "")
+    dplyr::coalesce(get_vec_typed(data_tb, "Source_Currency", "character"), "")
   ))
   
-  inferred_intl_lgl <- dplyr::if_else(
-    nzchar(country_chr),
-    !stringr::str_detect(country_chr, "australia"),
-    dplyr::if_else(nzchar(curr_chr), curr_chr != "AUD", FALSE)
+  # International = any study whose Country is present and not Australia
+  is_intl_lgl <- dplyr::case_when(
+    nzchar(country_chr) ~ !stringr::str_detect(country_chr, "\\baustralia\\b"),
+    nzchar(curr_chr)    ~ curr_chr != "AUD",
+    TRUE                ~ FALSE
   )
   
   data_tb %>%
     dplyr::mutate(
-      CE_Probability = dplyr::coalesce(
-        get_optional_vec(., c("CE_Probability", "Prob_CE", "Probability_CE", "CE_Prob"), "numeric"),
-        NA_real_
-      ),
-      Is_International = dplyr::coalesce(
-        get_optional_vec(., c("Is_International", "International_lgl"), "logical"),
-        inferred_intl_lgl
-      ),
-      Converted_AUD_Threshold = dplyr::coalesce(
-        get_optional_vec(., c("Converted_AUD_Threshold", "Threshold_AUD", "CE_Threshold_AUD"), "numeric"),
-        NA_real_
-      ),
-      SW_Quadrant = dplyr::coalesce(
-        get_optional_vec(., c("SW_Quadrant", "SW_Quadrant_lgl"), "logical"),
-        FALSE
-      ),
-      Cost_P_Value = dplyr::coalesce(
-        get_optional_vec(., c("Cost_P_Value", "Cost_p_val", "Cost_P"), "numeric"),
-        NA_real_
-      ),
-      Outcome_P_Value = dplyr::coalesce(
-        get_optional_vec(., c("Outcome_P_Value", "Outcome_p_val", "Outcome_P"), "numeric"),
-        NA_real_
-      )
+      Is_International = dplyr::coalesce(get_vec_typed(., "Is_International", "logical"), is_intl_lgl),
+      CE_Probability = get_vec_typed(., "CE_Probability", "numeric"),
+      Study_WTP_AUD = get_vec_typed(., "Study_WTP_AUD", "numeric"),
+      Converted_WTP_AUD = get_vec_typed(., "Converted_WTP_AUD", "numeric"),
+      SW_Quadrant = get_vec_typed(., "SW_Quadrant", "logical"),
+      Cost_P_Value = get_vec_typed(., "Cost_P_Value", "numeric"),
+      Outcome_P_Value = get_vec_typed(., "Outcome_P_Value", "numeric")
     )
 }
 
@@ -4904,8 +5046,74 @@ make_ce_source_comparison_tb <- function(
       .data$Time_Horizon
     )
 }
-
-
+make_ce_summary_tb <- function(classified_tb) {
+  classified_tb %>%
+    dplyr::count(.data$CE_Classification, .data$CE_Needs_Escalation_lgl, name = "n_rows") %>%
+    dplyr::mutate(pct_dbl = round(100 * .data$n_rows / sum(.data$n_rows), 1)) %>%
+    dplyr::arrange(dplyr::desc(.data$n_rows))
+}
+make_clean_class_meta_tb <- function(class_meta_tb) {
+  stopifnot(is.data.frame(class_meta_tb))
+  
+  id_raw <- if ("Paper_id" %in% names(class_meta_tb)) {
+    class_meta_tb[["Paper_id"]]
+  } else if ("paper_id" %in% names(class_meta_tb)) {
+    class_meta_tb[["paper_id"]]
+  } else {
+    stop("`class_meta_tb` must contain `Paper_id` or `paper_id`.", call. = FALSE)
+  }
+  
+  class_meta_tb %>%
+    dplyr::mutate(
+      Paper_id = stringr::str_trim(as.character(id_raw)),
+      .inter_clean = make_clean_inter_txt(get_vec_typed(., "Intervention description", "character"))
+    ) %>%
+    dplyr::rename(
+      dplyr::any_of(c(
+        Class_PF_Category        = "PF category",
+        Class_Author_Year        = "Lead author, Year",
+        Class_N_Interventions    = "No. of interventions being tested in the single paper (excludes comparators)",
+        Class_Country            = "Country",
+        Class_Intervention_Desc  = "Intervention description",
+        Class_SPT_Code           = "SPT code",
+        Class_Format_A           = "Format A - delivery modality",
+        Class_Format_B           = "Format B - delivery arrangement",
+        Class_Deliverer          = "Intervention deliverer",
+        Class_Comparator         = "Comparator",
+        Class_Pop_Age_Code       = "Population age code",
+        Class_Pop_Other_Code     = "Population other code",
+        Class_Severity_Code      = "Severity code",
+        Class_Disorder_Code      = "Disorder code",
+        Class_Cost_Effective_Raw = "Cost-effective",
+        Class_Quality_Raw        = "Quality",
+        Class_Flag               = "Flag",
+        Class_Population         = "Population"
+      ))
+    ) %>%
+    dplyr::select(-dplyr::any_of("paper_id")) %>%
+    dplyr::distinct()
+}
+make_clean_inter_txt <- function(x_chr) {
+  x_chr %>%
+    dplyr::coalesce("") %>%
+    as.character() %>%
+    stringr::str_replace_all("[\\r\\n\\t]+", " ") %>%
+    stringr::str_replace_all("^\\s*\\d+\\s*[\\.)]\\s*", "") %>%
+    stringr::str_to_lower() %>%
+    stringr::str_squish()
+}
+make_export_catalogue_tb <- function(classified_tb) {
+  rich_inter_chr <- dplyr::coalesce(
+    dplyr::na_if(stringr::str_squish(get_vec_typed(classified_tb, "Class_Intervention_Desc", "character")), ""),
+    get_vec_typed(classified_tb, "Final_Intervention", "character")
+  )
+  
+  classified_tb %>%
+    dplyr::mutate(
+      Intervention_Rich = rich_inter_chr,
+      Intervention      = rich_inter_chr
+    )
+}
 make_extraction_results_ls <- function(
     master_tb,
     extended_tb = NULL,
@@ -5965,6 +6173,36 @@ make_inflation_audit_ls <- function(
     detail_tb        = detail_tb
   )
 }
+make_joined_catalogue_tb <- function(pipe_res_ls) {
+  mci_tb  <- pipe_res_ls$stage4_ls$master_ci_tb
+  meta_tb <- pipe_res_ls$stage3_ls$study_meta_tb
+  
+  meta_slim_tb <- meta_tb %>%
+    dplyr::select(dplyr::any_of(c("Paper_id", "Author_Year", "Country", "Source_Currency", "Study_Quality", "Quality_Tier"))) %>%
+    dplyr::distinct(.data$Paper_id, .keep_all = TRUE)
+  
+  joined_tb <- dplyr::left_join(
+    mci_tb,
+    meta_slim_tb,
+    by = "Paper_id",
+    suffix = c("", "_meta")
+  )
+  
+  # Coalesce duplicate/suffixed columns cleanly and drop duplicate column names
+  for (base_nm_1L_chr in intersect(c("Author_Year", "Country", "Source_Currency"), names(joined_tb))) {
+    meta_col_1L_chr <- paste0(base_nm_1L_chr, "_meta")
+    if (meta_col_1L_chr %in% names(joined_tb)) {
+      joined_tb[[base_nm_1L_chr]] <- dplyr::coalesce(
+        as.character(joined_tb[[base_nm_1L_chr]]),
+        as.character(joined_tb[[meta_col_1L_chr]])
+      )
+      joined_tb[[meta_col_1L_chr]] <- NULL
+    }
+  }
+  
+  # Remove any exact duplicate column names if present
+  joined_tb[, !duplicated(names(joined_tb)), drop = FALSE]
+}
 make_macro_index_tb <- function(
     start_year_int = 1990L,
     end_year_int = as.integer(format(Sys.Date(), "%Y")),  
@@ -6936,6 +7174,91 @@ make_paper_metadata_tb <- function(
       by = "Paper_id"
     )
 }
+make_pf_summary_level_tb <- function(data_tb, grp_cols_chr) {
+  stopifnot(is.data.frame(data_tb), length(grp_cols_chr) >= 1L)
+  
+  work_tb <- data_tb %>%
+    dplyr::mutate(
+      .pf_cat = dplyr::coalesce(
+        dplyr::na_if(stringr::str_squish(get_vec_typed(., "Class_PF_Category", "character")), ""),
+        "Unspecified"
+      ),
+      .sub_cat = dplyr::coalesce(
+        dplyr::na_if(stringr::str_squish(get_vec_typed(., "Class_SPT_Code", "character")), ""),
+        "None / NA"
+      ),
+      .intervention = dplyr::coalesce(
+        dplyr::na_if(stringr::str_squish(get_vec_typed(., "Intervention_Rich", "character")), ""),
+        dplyr::na_if(stringr::str_squish(get_vec_typed(., "Class_Intervention_Desc", "character")), ""),
+        dplyr::na_if(stringr::str_squish(get_vec_typed(., "Final_Intervention", "character")), ""),
+        "Unspecified"
+      ),
+      .ce_class = dplyr::coalesce(
+        dplyr::na_if(stringr::str_squish(get_vec_typed(., "CE_Classification", "character")), ""),
+        "Uncertain"
+      ),
+      .cost_lo = get_vec_typed(., "Cost_CI_Lower", "numeric"),
+      .cost_hi = get_vec_typed(., "Cost_CI_Upper", "numeric"),
+      .out_lo  = get_vec_typed(., "Outcome_CI_Lower", "numeric"),
+      .out_hi  = get_vec_typed(., "Outcome_CI_Upper", "numeric"),
+      
+      # Significant cost changes only when CI bounds lie strictly on one side of 0
+      .cost_saving_lgl = !is.na(.data$.cost_lo) & !is.na(.data$.cost_hi) &
+        (.data$.cost_lo < 0) & (.data$.cost_hi < 0),
+      .cost_inc_lgl = !is.na(.data$.cost_lo) & !is.na(.data$.cost_hi) &
+        (.data$.cost_lo > 0) & (.data$.cost_hi > 0),
+      .cost_unc_lgl = !.data$.cost_saving_lgl & !.data$.cost_inc_lgl,
+      
+      # Significant outcome changes only when CI bounds lie strictly on one side of 0
+      .out_pos_lgl = !is.na(.data$.out_lo) & !is.na(.data$.out_hi) &
+        (.data$.out_lo > 0) & (.data$.out_hi > 0),
+      .out_neg_lgl = !is.na(.data$.out_lo) & !is.na(.data$.out_hi) &
+        (.data$.out_lo < 0) & (.data$.out_hi < 0),
+      .out_unc_lgl = !.data$.out_pos_lgl & !.data$.out_neg_lgl,
+      
+      # Cost-effectiveness counts
+      .ce_unc_lgl = stringr::str_detect(.data$.ce_class, stringr::regex("uncertain", ignore_case = TRUE)),
+      .ce_yes_lgl = !.data$.ce_unc_lgl &
+        (stringr::str_detect(.data$.ce_class, "^CE(\\s|$|\\()") | (.data$.ce_class == "Marginally CE")),
+      .ce_no_lgl  = !.data$.ce_unc_lgl & !.data$.ce_yes_lgl &
+        stringr::str_detect(.data$.ce_class, "^Not CE")
+    )
+  
+  col_map_chr <- c(
+    PF_Category  = ".pf_cat",
+    Sub_Category = ".sub_cat",
+    Intervention = ".intervention"
+  )
+  grp_internal_chr <- unname(col_map_chr[grp_cols_chr])
+  if (any(is.na(grp_internal_chr))) {
+    stop("Unsupported group column(s): ", paste(grp_cols_chr[is.na(grp_internal_chr)], collapse = ", "), call. = FALSE)
+  }
+  
+  out_tb <- work_tb %>%
+    dplyr::group_by(dplyr::across(dplyr::all_of(grp_internal_chr))) %>%
+    dplyr::summarise(
+      Comparisons              = dplyr::n(),
+      Papers            = dplyr::n_distinct(stats::na.omit(get_vec_typed(dplyr::cur_data_all(), "Paper_id", "character"))),
+      `Cost saving`       = sum(.data$.cost_saving_lgl, na.rm = TRUE),
+      `Cost increasing`   = sum(.data$.cost_inc_lgl, na.rm = TRUE),
+      `Uncertain cost impacts`   = sum(.data$.cost_unc_lgl, na.rm = TRUE),
+      `Positive outcomes`  = sum(.data$.out_pos_lgl, na.rm = TRUE),
+      `Negating outcomes`  = sum(.data$.out_neg_lgl, na.rm = TRUE),
+      `Uncertain outcomes` = sum(.data$.out_unc_lgl, na.rm = TRUE),
+      `Cost-effective`                = sum(.data$.ce_yes_lgl, na.rm = TRUE),
+      `Not cost-effective`            = sum(.data$.ce_no_lgl, na.rm = TRUE),
+      `Uncertain cost-effectiveness`      = sum(.data$.ce_unc_lgl, na.rm = TRUE),
+      .groups             = "drop"
+    )
+  
+  for (i in seq_along(grp_cols_chr)) {
+    names(out_tb)[names(out_tb) == grp_internal_chr[i]] <- grp_cols_chr[i]
+  }
+  
+  out_tb %>%
+    dplyr::arrange(dplyr::desc(.data$Papers), dplyr::across(dplyr::all_of(grp_cols_chr)))
+}
+
 make_ppp_cpi_harmonised_ls <- function(
     he_pipe_ls,
     paper_conversion_tb = NULL,
@@ -8116,15 +8439,12 @@ make_sec_a_ce_chr <- function(
   wtp_ref_dbl <- dplyr::coalesce(work_tb$.study_wtp_aud_dbl, work_tb$.ce_val_dbl)
   
   dplyr::case_when(
-    # ROI (no uncertainty reported)
     work_tb$.stat_chr == "ROI" & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl > 1 &
       (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl) ~
       "Read paper and make judgement call, check with CM if still unsure",
     work_tb$.stat_chr == "ROI" & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl < 1 &
-      (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl) ~
-      "Not CE",
+      (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl) ~ "Not CE",
     
-    # iNMB / NMB
     work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl > 0 &
       get_ci_excludes_zero(work_tb$.ce_lo_dbl, work_tb$.ce_hi_dbl) ~ "CE",
     work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) & work_tb$.ce_val_dbl < 0 &
@@ -8134,14 +8454,12 @@ make_sec_a_ce_chr <- function(
     work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) &
       (!work_tb$.has_prob_lgl & !work_tb$.has_ce_ci_lgl) ~ "Uncertain",
     
-    # Dominated / Dominant ICERs
     work_tb$.stat_chr == "ICER" & work_tb$.ce_status_chr == "dominated" ~ "Not CE",
     work_tb$.stat_chr == "ICER" & work_tb$.sw_quad_lgl & !is.na(wtp_ref_dbl) &
       wtp_ref_dbl > t_low_aud_1L_dbl ~ "CE",
     work_tb$.stat_chr == "ICER" & work_tb$.sw_quad_lgl & !is.na(wtp_ref_dbl) &
       wtp_ref_dbl < t_low_aud_1L_dbl ~ "Not CE",
     
-    # Threshold band < A$64,000 or Dominant
     work_tb$.stat_chr == "ICER" &
       (work_tb$.ce_status_chr == "dominant" | (!is.na(wtp_ref_dbl) & wtp_ref_dbl < t_low_aud_1L_dbl)) ~
       dplyr::case_when(
@@ -8154,7 +8472,6 @@ make_sec_a_ce_chr <- function(
         TRUE ~ "Uncertain"
       ),
     
-    # Threshold band A$64,000 - A$96,000
     work_tb$.stat_chr == "ICER" & !is.na(wtp_ref_dbl) &
       wtp_ref_dbl >= t_low_aud_1L_dbl & wtp_ref_dbl <= t_high_aud_1L_dbl ~
       dplyr::case_when(
@@ -8166,7 +8483,6 @@ make_sec_a_ce_chr <- function(
         TRUE ~ "Uncertain"
       ),
     
-    # Above A$96,000
     work_tb$.stat_chr == "ICER" & !is.na(wtp_ref_dbl) & wtp_ref_dbl > t_high_aud_1L_dbl ~
       dplyr::case_when(
         work_tb$.has_ce_ci_lgl & work_tb$.ce_lo_dbl > t_high_aud_1L_dbl ~ "Not CE",
@@ -8209,29 +8525,20 @@ make_sec_d_ce_chr <- function(
     wtp_aud_1L_dbl    = 96000,
     prob_cut_1L_dbl   = 0.60
 ) {
-  # Row-level study-specific / converted WTP threshold in AUD (falls back to scalar wtp_aud_1L_dbl)
-  wtp_aud_dbl <- dplyr::coalesce(
-    work_tb$.conv_wtp_aud_dbl,
-    work_tb$.study_wtp_aud_dbl,
-    wtp_aud_1L_dbl
-  )
+  wtp_aud_dbl <- dplyr::coalesce(work_tb$.conv_wtp_aud_dbl, work_tb$.study_wtp_aud_dbl, wtp_aud_1L_dbl)
   
   dplyr::case_when(
     work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl > t_high_aud_1L_dbl &
       work_tb$.stat_chr %in% c("INMB", "NMB") & !is.na(work_tb$.ce_val_dbl) &
       work_tb$.ce_val_dbl > 0 & get_ci_excludes_zero(work_tb$.ce_lo_dbl, work_tb$.ce_hi_dbl) ~
       "Read paper and make judgement call, check with CM if still unsure",
-    
     work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl > t_high_aud_1L_dbl &
       work_tb$.has_prob_lgl & work_tb$.prob_ce_dbl >= prob_cut_1L_dbl ~
       "Judgement call, check with Cathy",
-    
-    work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_1L_dbl > t_high_aud_1L_dbl ~
+    work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl > t_high_aud_1L_dbl ~
       "Not CE",
-    
     work_tb$.is_intl_lgl & !is.na(wtp_aud_dbl) & wtp_aud_dbl < t_high_aud_1L_dbl ~
       base_class_chr,
-    
     TRUE ~ base_class_chr
   )
 }
@@ -9466,29 +9773,29 @@ make_study_meta_tb <- function(
   
   out_tb
 }
-make_styled_9col_report_tb <- function(classified_tb) {
+make_styled_9col_tb <- function(classified_tb) {
   author_yr_chr <- dplyr::coalesce(
-    get_vec_or_na(classified_tb, "Author_Year", "character"),
-    get_vec_or_na(classified_tb, "Author_Year_meta", "character"),
+    get_vec_typed(classified_tb, "Author_Year", "character"),
+    get_vec_typed(classified_tb, "Author_Year_meta", "character"),
     ""
   )
   
   author_parsed_chr <- dplyr::coalesce(
-    get_vec_or_na(classified_tb, ".author_parsed", "character"),
-    get_vec_or_na(classified_tb, "Author", "character"),
+    get_vec_typed(classified_tb, ".author_parsed", "character"),
+    get_vec_typed(classified_tb, "Author", "character"),
     stringr::str_trim(stringr::str_remove(author_yr_chr, "[,\\s(]*\\b(19|20)\\d{2}\\b.*$"))
   )
   
   yr_parsed_int <- dplyr::coalesce(
-    suppressWarnings(as.integer(get_vec_or_na(classified_tb, ".yr_parsed", "numeric"))),
-    suppressWarnings(as.integer(get_vec_or_na(classified_tb, "Publication_Year", "numeric"))),
+    get_vec_typed(classified_tb, ".yr_parsed", "integer"),
+    get_vec_typed(classified_tb, "Publication_Year", "integer"),
     suppressWarnings(as.integer(stringr::str_extract(author_yr_chr, "\\b(19|20)\\d{2}\\b")))
   )
   
-  ce_status_chr <- get_vec_or_na(classified_tb, "Cost_Effectiveness_Status", "character")
-  ce_val_num    <- get_vec_or_na(classified_tb, "Cost_Effectiveness_Value", "numeric")
+  ce_status_chr <- get_vec_typed(classified_tb, "Cost_Effectiveness_Status", "character")
+  ce_val_num    <- get_vec_typed(classified_tb, "Cost_Effectiveness_Value", "numeric")
   ce_res_chr    <- dplyr::coalesce(
-    get_vec_or_na(classified_tb, ".ce_result", "character"),
+    get_vec_typed(classified_tb, ".ce_result", "character"),
     dplyr::case_when(
       ce_status_chr %in% c("Dominant", "Dominated") ~ ce_status_chr,
       !is.na(ce_val_num) ~ as.character(signif(ce_val_num, 5)),
@@ -9496,24 +9803,23 @@ make_styled_9col_report_tb <- function(classified_tb) {
     )
   )
   
-  cost_lo_num <- get_vec_or_na(classified_tb, "Cost_CI_Lower", "numeric")
-  cost_hi_num <- get_vec_or_na(classified_tb, "Cost_CI_Upper", "numeric")
-  out_lo_num  <- get_vec_or_na(classified_tb, "Outcome_CI_Lower", "numeric")
-  out_hi_num  <- get_vec_or_na(classified_tb, "Outcome_CI_Upper", "numeric")
-  class_chr   <- get_vec_or_na(classified_tb, "CE_Classification", "character")
+  cost_lo_num <- get_vec_typed(classified_tb, "Cost_CI_Lower", "numeric")
+  cost_hi_num <- get_vec_typed(classified_tb, "Cost_CI_Upper", "numeric")
+  out_lo_num  <- get_vec_typed(classified_tb, "Outcome_CI_Lower", "numeric")
+  out_hi_num  <- get_vec_typed(classified_tb, "Outcome_CI_Upper", "numeric")
+  class_chr   <- get_vec_typed(classified_tb, "CE_Classification", "character")
   
   classified_tb %>%
     dplyr::transmute(
-      Paper_id = get_vec_or_na(., "Paper_id", "character"),
+      Paper_id = get_vec_typed(., "Paper_id", "character"),
       Author = author_parsed_chr,
       Publication_Year = yr_parsed_int,
-      Intervention = get_vec_or_na(., "Final_Intervention", "character"),
-      Comparator = get_vec_or_na(., "Final_Comparator", "character"),
-      Time_Horizon = get_vec_or_na(., "Time_Horizon", "character"),
-      Cost = get_vec_or_na(., "Incremental_Cost", "numeric"),
-      Outcome = get_vec_or_na(., "Incremental_Outcome", "numeric"),
+      Intervention = get_vec_typed(., "Final_Intervention", "character"),
+      Comparator = get_vec_typed(., "Final_Comparator", "character"),
+      Time_Horizon = get_vec_typed(., "Time_Horizon", "character"),
+      Cost = get_vec_typed(., "Incremental_Cost", "numeric"),
+      Outcome = get_vec_typed(., "Incremental_Outcome", "numeric"),
       Cost_Effectiveness_Result = ce_res_chr,
-      # Hidden helper columns for graduated green/red styling
       .cost_shade = dplyr::case_when(
         !is.na(cost_lo_num) & !is.na(cost_hi_num) &
           cost_lo_num < 0 & cost_hi_num < 0 ~ "green_high",
@@ -9537,6 +9843,111 @@ make_styled_9col_report_tb <- function(classified_tb) {
       ),
       .ce_class_label = class_chr
     )
+}
+make_styled_html_tb <- function(classified_tb) {
+  exp_tb <- make_export_catalogue_tb(classified_tb)
+  
+  author_yr_chr <- dplyr::coalesce(
+    get_vec_typed(exp_tb, "Author_Year", "character"),
+    get_vec_typed(exp_tb, "Author_Year_meta", "character"),
+    ""
+  )
+  
+  author_parsed_chr <- dplyr::coalesce(
+    get_vec_typed(exp_tb, ".author_parsed", "character"),
+    get_vec_typed(exp_tb, "Author", "character"),
+    stringr::str_trim(stringr::str_remove(author_yr_chr, "[,\\s(]*\\b(19|20)\\d{2}\\b.*$"))
+  )
+  
+  yr_parsed_int <- dplyr::coalesce(
+    get_vec_typed(exp_tb, ".yr_parsed", "integer"),
+    get_vec_typed(exp_tb, "Publication_Year", "integer"),
+    suppressWarnings(as.integer(stringr::str_extract(author_yr_chr, "\\b(19|20)\\d{2}\\b")))
+  )
+  
+  ce_status_chr <- get_vec_typed(exp_tb, "Cost_Effectiveness_Status", "character")
+  ce_val_num    <- get_vec_typed(exp_tb, "Cost_Effectiveness_Value", "numeric")
+  ce_res_chr    <- dplyr::coalesce(
+    get_vec_typed(exp_tb, ".ce_result", "character"),
+    dplyr::case_when(
+      ce_status_chr %in% c("Dominant", "Dominated") ~ ce_status_chr,
+      !is.na(ce_val_num) ~ as.character(signif(ce_val_num, 5)),
+      TRUE ~ dplyr::coalesce(ce_status_chr, NA_character_)
+    )
+  )
+  
+  cost_lo_num <- get_vec_typed(exp_tb, "Cost_CI_Lower", "numeric")
+  cost_hi_num <- get_vec_typed(exp_tb, "Cost_CI_Upper", "numeric")
+  out_lo_num  <- get_vec_typed(exp_tb, "Outcome_CI_Lower", "numeric")
+  out_hi_num  <- get_vec_typed(exp_tb, "Outcome_CI_Upper", "numeric")
+  class_chr   <- get_vec_typed(exp_tb, "CE_Classification", "character")
+  
+  exp_tb %>%
+    dplyr::transmute(
+      # 1. PF concepts & population groups
+      PF_Category     = get_vec_typed(., "Class_PF_Category", "character"),
+      SPT_Code        = get_vec_typed(., "Class_SPT_Code", "character"),
+      Population      = get_vec_typed(., "Class_Population", "character"),
+      Population_Age  = get_vec_typed(., "Class_Pop_Age_Code", "character"),
+      Population_Other = get_vec_typed(., "Class_Pop_Other_Code", "character"),
+      Severity        = get_vec_typed(., "Class_Severity_Code", "character"),
+      Disorder        = get_vec_typed(., "Class_Disorder_Code", "character"),
+      
+      # 2. Intervention (preferencing rich description) & comparator
+      Intervention = get_vec_typed(., "Intervention_Rich", "character"),
+      Comparator   = get_vec_typed(., "Final_Comparator", "character"),
+      
+      # 3. Cost / outcomes / cost-effectiveness results
+      Time_Horizon              = get_vec_typed(., "Time_Horizon", "character"),
+      Cost                      = get_vec_typed(., "Incremental_Cost", "numeric"),
+      Outcome                   = get_vec_typed(., "Incremental_Outcome", "numeric"),
+      Cost_Effectiveness_Result = ce_res_chr,
+      CE_Classification         = class_chr,
+      
+      # 4. Paper ID & author information
+      Paper_id         = get_vec_typed(., "Paper_id", "character"),
+      Author           = author_parsed_chr,
+      Publication_Year = yr_parsed_int,
+      
+      # Hidden styling columns
+      .cost_shade = dplyr::case_when(
+        !is.na(cost_lo_num) & !is.na(cost_hi_num) &
+          cost_lo_num < 0 & cost_hi_num < 0 ~ "green_high",
+        !is.na(cost_lo_num) & !is.na(cost_hi_num) &
+          cost_lo_num > 0 & cost_hi_num > 0 ~ "red_high",
+        TRUE ~ "none"
+      ),
+      .out_shade = dplyr::case_when(
+        !is.na(out_lo_num) & !is.na(out_hi_num) &
+          out_lo_num > 0 & out_hi_num > 0 ~ "green_high",
+        !is.na(out_lo_num) & !is.na(out_hi_num) &
+          out_lo_num < 0 & out_hi_num < 0 ~ "red_high",
+        TRUE ~ "none"
+      ),
+      .ce_shade = dplyr::case_when(
+        class_chr %in% c("CE", "CE (Dominant)", "CE (cost-saving)") ~ "green_high",
+        class_chr == "Marginally CE"                                  ~ "green_mod",
+        class_chr %in% c("Not CE", "Not CE (Dominated)")              ~ "red_high",
+        is.na(class_chr) | !nzchar(class_chr) |
+          stringr::str_detect(class_chr, stringr::regex("uncertain", ignore_case = TRUE)) ~ "none",
+        TRUE                                                          ~ "red_mod"
+      )
+    )
+}
+make_summary_dt <- function(summary_tb, page_len_int = 25L) {
+  DT::datatable(
+    summary_tb,
+    filter = "top",
+    extensions = "Buttons",
+    options = list(
+      pageLength = page_len_int,
+      deferRender = TRUE,
+      dom = "Bfrtip",
+      buttons = list("copy", "csv", "excel", "colvis"),
+      scrollX = TRUE
+    ),
+    rownames = FALSE
+  )
 }
 make_unmatched_ext_audit_tb <- function(master_ci_tb, ext_cost_out_tb) {
   attached_lines_chr <- unique(stats::na.omit(c(
@@ -9715,6 +10126,52 @@ make_unused_fn_audit_tb <- function(
       .data$Function_Name
     )
 }
+make_vc_pipeline_config_ls <- function(
+    batch_id_1L_chr,
+    input_dir_1L_chr,
+    output_dir_1L_chr,
+    file_names_chr,
+    sheet_names_chr,
+    macro_cache_path_1L_chr,
+    qa_overrides_tb           = NULL,
+    exclude_interventions_chr = character(0),
+    exclude_qa_pattern_1L_chr = "DISAGREE|IMPLAUSIBLE",
+    exclude_conv_statuses_chr = c("Implausible_Conversion", "Minor_Source_Diff"),
+    t_low_aud_1L_dbl          = 64000,
+    t_high_aud_1L_dbl         = 96000,
+    wtp_aud_1L_dbl            = 96000,
+    prob_cut_1L_dbl           = 0.60,
+    html_file_name_1L_chr     = "value_catalogue_9col_classified.html",
+    export_prefix_1L_chr      = "value_catalogue_classified"
+) {
+  stopifnot(
+    is.character(batch_id_1L_chr), length(batch_id_1L_chr) == 1L, nzchar(batch_id_1L_chr),
+    is.character(input_dir_1L_chr), length(input_dir_1L_chr) == 1L,
+    is.character(output_dir_1L_chr), length(output_dir_1L_chr) == 1L,
+    length(file_names_chr) == length(sheet_names_chr),
+    length(file_names_chr) > 0L
+  )
+  
+  list(
+    batch_id_1L_chr           = batch_id_1L_chr,
+    input_dir_1L_chr          = input_dir_1L_chr,
+    output_dir_1L_chr         = output_dir_1L_chr,
+    file_names_chr            = file_names_chr,
+    sheet_names_chr           = sheet_names_chr,
+    macro_cache_path_1L_chr   = macro_cache_path_1L_chr,
+    qa_overrides_tb           = qa_overrides_tb,
+    exclude_interventions_chr = exclude_interventions_chr,
+    exclude_qa_pattern_1L_chr = exclude_qa_pattern_1L_chr,
+    exclude_conv_statuses_chr = exclude_conv_statuses_chr,
+    t_low_aud_1L_dbl          = t_low_aud_1L_dbl,
+    t_high_aud_1L_dbl         = t_high_aud_1L_dbl,
+    wtp_aud_1L_dbl            = wtp_aud_1L_dbl,
+    prob_cut_1L_dbl           = prob_cut_1L_dbl,
+    html_file_name_1L_chr     = html_file_name_1L_chr,
+    export_prefix_1L_chr      = export_prefix_1L_chr
+  )
+}
+
 make_visual_compare_dt <- function(
     visual_compare_tb,
     page_length_int = 25L,
@@ -13804,6 +14261,97 @@ update_master_with_passthrough_meta <- function(
   stopifnot(nrow(out_tb) == nrow(master_tb))
   out_tb
 }
+update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config_ls) {
+  allow_ce_only_lgl <- isTRUE(config_ls[["allow_ce_only_lgl"]])
+  author_yr_chr <- dplyr::coalesce(get_vec_typed(joined_tb, "Author_Year", "character"), "")
+  ce_rev_raw_chr <- dplyr::coalesce(get_vec_typed(joined_tb, "CE_Code_Raw", "character"), "")
+
+  prep_tb <- joined_tb %>%
+    dplyr::mutate(
+      .persp_norm = dplyr::coalesce(get_vec_typed(., "Perspective", "character"), ""),
+      .author_parsed = dplyr::coalesce(
+        get_vec_typed(., "Author", "character"),
+        stringr::str_trim(stringr::str_remove(author_yr_chr, "[,\\s(]*\\b(19|20)\\d{2}\\b.*$"))
+      ),
+      .yr_parsed = dplyr::coalesce(
+        get_vec_typed(., "Publication_Year", "integer"),
+        suppressWarnings(as.integer(stringr::str_extract(author_yr_chr, "\\b(19|20)\\d{2}\\b")))
+      ),
+      .ce_status_norm = get_vec_typed(., "Cost_Effectiveness_Status", "character"),
+      .ce_val_num     = get_vec_typed(., "Cost_Effectiveness_Value", "numeric"),
+      .ce_result = dplyr::case_when(
+        .data[[".ce_status_norm"]] %in% c("Dominant", "Dominated") ~ .data[[".ce_status_norm"]],
+        !is.na(.data[[".ce_val_num"]]) ~ as.character(signif(.data[[".ce_val_num"]], 5)),
+        TRUE ~ .data[[".ce_status_norm"]]
+      ),
+      .has_complete_trio = !is.na(get_vec_typed(., "Incremental_Cost", "numeric")) &
+        !is.na(get_vec_typed(., "Incremental_Outcome", "numeric")) &
+        (!is.na(.data[[".ce_val_num"]]) | .data[[".ce_status_norm"]] %in% c("Dominant", "Dominated")),
+      .is_dom_sub = .data[[".ce_status_norm"]] %in% c("Dominant", "Dominated"),
+      .has_any_ce = !is.na(.data[[".ce_val_num"]]) | !is.na(.data[[".ce_status_norm"]]) | nzchar(ce_rev_raw_chr)
+    ) %>%
+    dplyr::group_by(
+      .data[["Paper_id"]],
+      .data[["Final_Intervention"]],
+      .data[["Final_Comparator"]],
+      .data[["Time_Horizon"]]
+    ) %>%
+    dplyr::mutate(
+      .has_hc    = any(.data[[".persp_norm"]] == "Healthcare", na.rm = TRUE),
+      .has_payer = any(.data[[".persp_norm"]] == "Payer", na.rm = TRUE),
+      .has_soc   = any(.data[[".persp_norm"]] == "Societal", na.rm = TRUE)
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::filter(
+      dplyr::case_when(
+        .data[[".has_hc"]]    ~ .data[[".persp_norm"]] == "Healthcare",
+        .data[[".has_payer"]] ~ .data[[".persp_norm"]] == "Payer",
+        allow_ce_only_lgl & .data[[".has_soc"]] ~ .data[[".persp_norm"]] == "Societal",
+        allow_ce_only_lgl ~ TRUE,
+        TRUE ~ FALSE
+      ),
+      if (allow_ce_only_lgl) .data[[".has_any_ce"]] else (.data[[".has_complete_trio"]] | .data[[".is_dom_sub"]])
+    )
+
+  if (length(config_ls[["exclude_interventions_chr"]]) > 0L) {
+    excl_pat_1L_chr <- paste0("^(", paste(stringr::str_escape(config_ls[["exclude_interventions_chr"]]), collapse = "|"), ")")
+    prep_tb <- prep_tb %>%
+      dplyr::filter(!stringr::str_detect(dplyr::coalesce(get_vec_typed(., "Final_Intervention", "character"), ""), excl_pat_1L_chr))
+  }
+
+  if (nzchar(config_ls[["exclude_qa_pattern_1L_chr"]])) {
+    qa_chr <- dplyr::coalesce(get_vec_typed(prep_tb, "QA_Flags", "character"), "")
+    prep_tb <- prep_tb %>%
+      dplyr::filter(!stringr::str_detect(qa_chr, config_ls[["exclude_qa_pattern_1L_chr"]]))
+  }
+
+  conv_audit_tb <- pipe_res_ls[["stage4_ls"]][["conversion_audit_tb"]]
+  if (!is.null(conv_audit_tb) && length(config_ls[["exclude_conv_statuses_chr"]]) > 0L) {
+    join_cols_chr <- intersect(
+      c("Paper_id", "Perspective", "Time_Horizon", "Outcome_Measure"),
+      intersect(names(prep_tb), names(conv_audit_tb))
+    )
+    if (length(join_cols_chr) > 0L) {
+      flagged_keys_tb <- conv_audit_tb %>%
+        dplyr::filter(
+          .data[["Audit_Status"]] %in% config_ls[["exclude_conv_statuses_chr"]],
+          dplyr::if_all(dplyr::all_of(join_cols_chr), ~ !is.na(.x))
+        ) %>%
+        dplyr::distinct(dplyr::across(dplyr::all_of(join_cols_chr)))
+
+      if (nrow(flagged_keys_tb) > 0L) {
+        prep_tb <- dplyr::anti_join(
+          prep_tb,
+          flagged_keys_tb,
+          by = join_cols_chr,
+          na_matches = "never"
+        )
+      }
+    }
+  }
+
+  prep_tb
+}
 update_to_normalized_list <- function(
     patterns_ls
 ) {
@@ -14383,7 +14931,7 @@ write_ce_9col_html_report <- function(
     file_name_1L_chr = "value_catalogue_v0_5_9col_classified.html"
 ) {
   dir.create(out_dir_1L_chr, showWarnings = FALSE, recursive = TRUE)
-  report_tb <- make_styled_9col_report_tb(classified_tb)
+  report_tb <- make_styled_9col_tb(classified_tb)
   
   # Keep only the 9 visible columns in the exported table while using helper columns for styling
   visible_9col_tb <- report_tb %>%
@@ -14474,6 +15022,171 @@ write_ce_classified_out <- function(classified_tb, summary_tb, out_dir_1L_chr, p
   saveRDS(classified_tb, file.path(out_dir_1L_chr, paste0(prefix_1L_chr, ".rds")))
   readr::write_csv(summary_tb, file.path(out_dir_1L_chr, paste0(prefix_1L_chr, "_summary.csv")))
   invisible(out_dir_1L_chr)
+}
+write_pf_summaries_outputs <- function(classified_tb, config_ls) {
+  dir.create(config_ls$output_dir_1L_chr, showWarnings = FALSE, recursive = TRUE)
+
+  summaries_ls <- make_all_pf_summaries_ls(classified_tb)
+
+  base_prefix_1L_chr <- file.path(
+    config_ls$output_dir_1L_chr,
+    paste0(config_ls$batch_id_1L_chr, "_pf_summaries")
+  )
+
+  readr::write_csv(summaries_ls$by_pf_cat, paste0(base_prefix_1L_chr, "_by_pf_cat.csv"))
+  readr::write_csv(summaries_ls$by_pf_subcat, paste0(base_prefix_1L_chr, "_by_pf_subcat.csv"))
+  readr::write_csv(summaries_ls$by_pf_subcat_intervention, paste0(base_prefix_1L_chr, "_by_pf_subcat_intervention.csv"))
+  saveRDS(summaries_ls, paste0(base_prefix_1L_chr, ".rds"))
+
+  tmp_dir_1L_chr <- tempfile(pattern = "vc_rmd_")
+  dir.create(tmp_dir_1L_chr, recursive = TRUE)
+  tmp_data_rds_1L_chr <- file.path(tmp_dir_1L_chr, "summaries.rds")
+  tmp_rmd_1L_chr      <- file.path(tmp_dir_1L_chr, "report.Rmd")
+  tmp_html_1L_chr     <- file.path(tmp_dir_1L_chr, "report.html")
+  saveRDS(summaries_ls, tmp_data_rds_1L_chr)
+
+  rmd_lines_chr <- c(
+    "---",
+    sprintf("title: Value Catalogue Summaries - %s", config_ls$batch_id_1L_chr),
+    "params:",
+    sprintf("  data_rds: %s", gsub("/", "/", tmp_data_rds_1L_chr)),
+    "output:",
+    "  html_document:",
+    "    self_contained: true",
+    "    smart: false",
+    "    md_extensions: -smart",
+    "    theme: null",
+    "    highlight: null",
+    "---",
+    "",
+    "```{r setup, include=FALSE}",
+    "knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)",
+    "sum_ls <- readRDS(params$data_rds)",
+    "make_dt <- function(tb) {",
+    "  num_cols_chr <- names(tb)[vapply(tb, is.numeric, logical(1L))]",
+    "  unc_cols_chr <- num_cols_chr[grepl('(uncertain|indeterminate|equivocal|inconclusive|neutral)', num_cols_chr, ignore.case = TRUE)]",
+    "  neg_pat_1L_chr <- '(higher.*cost|cost.*higher|cost.*increas|worse|worsen|declin|negative|neg_|_neg|harm|dominated|(non|not|in)[ _.-]*cost[ _.-]*effective|cost[ _.-]*ineffective|non[ _.-]*ce|not[ _.-]*ce|unfavo)'",
+    "  pos_pat_1L_chr <- '(lower.*cost|cost.*lower|cost.*sav|cost.*decreas|cost.*reduc|better|improv|positive|pos_|_pos|benefit|gain|dominant|cost[ _.-]*effective|favo)'",
+    "  neg_cols_chr <- setdiff(num_cols_chr[grepl(neg_pat_1L_chr, num_cols_chr, ignore.case = TRUE)], unc_cols_chr)",
+    "  pos_cols_chr <- setdiff(num_cols_chr[grepl(pos_pat_1L_chr, num_cols_chr, ignore.case = TRUE)], union(neg_cols_chr, unc_cols_chr))",
+    "  dt_obj <- DT::datatable(",
+    "    tb,",
+    "    filter = 'top',",
+    "    extensions = 'Buttons',",
+    "    options = list(",
+    "      pageLength = 25,",
+    "      deferRender = TRUE,",
+    "      dom = 'Bfrtip',",
+    "      buttons = list('copy', 'csv', 'excel', 'colvis'),",
+    "      scrollX = TRUE",
+    "    ),",
+    "    rownames = FALSE",
+    "  )",
+    "  if (length(pos_cols_chr) > 0L) {",
+    "    dt_obj <- DT::formatStyle(",
+    "      dt_obj,",
+    "      columns = pos_cols_chr,",
+    "      backgroundColor = DT::styleInterval(0, c('transparent', '#dcfce7')),",
+    "      color = DT::styleInterval(0, c('#9ca3af', '#166534')),",
+    "      fontWeight = DT::styleInterval(0, c('normal', '600'))",
+    "    )",
+    "  }",
+    "  if (length(neg_cols_chr) > 0L) {",
+    "    dt_obj <- DT::formatStyle(",
+    "      dt_obj,",
+    "      columns = neg_cols_chr,",
+    "      backgroundColor = DT::styleInterval(0, c('transparent', '#fee2e2')),",
+    "      color = DT::styleInterval(0, c('#9ca3af', '#991b1b')),",
+    "      fontWeight = DT::styleInterval(0, c('normal', '600'))",
+    "    )",
+    "  }",
+    "  dt_obj",
+    "}",
+    "```",
+    "",
+    "<style>",
+    "body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 24px; color: #111827; }",
+    ".subtitle { color: #4b5563; margin-bottom: 16px; }",
+    ".tab-bar { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; }",
+    ".tab-btn { padding: 8px 14px; border: 1px solid #d1d5db; background: #f9fafb; border-radius: 6px; cursor: pointer; font-weight: 600; }",
+    ".tab-btn.active { background: #111827; color: #ffffff; border-color: #111827; }",
+    ".tab-panel { visibility: hidden; height: 0; overflow: hidden; }",
+    ".tab-panel.active { visibility: visible; height: auto; overflow: visible; }",
+    "</style>",
+    "<p class=\"subtitle\">Costs &amp; outcomes count statistically significant changes (CI strictly outside 0) vs. uncertain; CE counts reflect CE_Classification.</p>",
+    "<div class=\"tab-bar\">",
+    "  <button type=\"button\" class=\"tab-btn active\" onclick=\"showTab('pf_cat', this)\">1. By PF Category</button>",
+    "  <button type=\"button\" class=\"tab-btn\" onclick=\"showTab('pf_subcat', this)\">2. By PF Cat &amp; Sub-cat</button>",
+    "  <button type=\"button\" class=\"tab-btn\" onclick=\"showTab('pf_interven', this)\">3. By PF Cat, Sub-cat &amp; Intervention</button>",
+    "</div>",
+    "",
+    "<div id=\"pf_cat\" class=\"tab-panel active\">",
+    "<h3>Summary by PF Category</h3>",
+    "",
+    "```{r dt_cat}",
+    "make_dt(sum_ls$by_pf_cat)",
+    "```",
+    "",
+    "</div>",
+    "<div id=\"pf_subcat\" class=\"tab-panel\">",
+    "<h3>Summary by PF Category &amp; Sub-category</h3>",
+    "",
+    "```{r dt_subcat}",
+    "make_dt(sum_ls$by_pf_subcat)",
+    "```",
+    "",
+    "</div>",
+    "<div id=\"pf_interven\" class=\"tab-panel\">",
+    "<h3>Summary by PF Category, Sub-category &amp; Intervention</h3>",
+    "",
+    "```{r dt_interven}",
+    "make_dt(sum_ls$by_pf_subcat_intervention)",
+    "```",
+    "",
+    "</div>",
+    "<script>",
+    "function showTab(tabId, btnEl) {",
+    "  document.querySelectorAll('.tab-panel').forEach(function(el) { el.classList.remove('active'); });",
+    "  document.querySelectorAll('.tab-btn').forEach(function(el) { el.classList.remove('active'); });",
+    "  var activePanel = document.getElementById(tabId);",
+    "  activePanel.classList.add('active');",
+    "  btnEl.classList.add('active');",
+    "  window.dispatchEvent(new Event('resize'));",
+    "  if (window.jQuery && jQuery.fn.dataTable) {",
+    "    jQuery.fn.dataTable.tables({ visible: true, api: true }).columns.adjust().draw(false);",
+    "  }",
+    "}",
+    "</script>"
+  )
+
+  writeLines(rmd_lines_chr, tmp_rmd_1L_chr)
+
+  rmarkdown::render(
+    input             = tmp_rmd_1L_chr,
+    output_file       = basename(tmp_html_1L_chr),
+    output_dir        = tmp_dir_1L_chr,
+    intermediates_dir = tmp_dir_1L_chr,
+    knit_root_dir     = tmp_dir_1L_chr,
+    quiet             = TRUE,
+    envir             = new.env(parent = globalenv())
+  )
+
+  html_target_1L_chr <- file.path(
+    config_ls$output_dir_1L_chr,
+    paste0(config_ls$batch_id_1L_chr, "_pf_summaries_interactive.html")
+  )
+
+  copied_lgl <- file.copy(from = tmp_html_1L_chr, to = html_target_1L_chr, overwrite = TRUE)
+  unlink(tmp_dir_1L_chr, recursive = TRUE, force = TRUE)
+
+  if (!isTRUE(copied_lgl) || !file.exists(html_target_1L_chr)) {
+    stop("Failed to copy interactive summary HTML to: ", html_target_1L_chr, call. = FALSE)
+  }
+
+  invisible(list(
+    summaries_ls = summaries_ls,
+    html_path    = html_target_1L_chr
+  ))
 }
 write_pruned_functions_file <- function(
     retire_map_tb,
@@ -14640,6 +15353,101 @@ write_pruned_functions_file <- function(
     lines_after_int  = length(kept_lines_chr)
   )
 }
+write_vc_pipeline_outputs <- function(classified_tb, summary_tb, config_ls) {
+  dir.create(config_ls$output_dir_1L_chr, showWarnings = FALSE, recursive = TRUE)
+
+  export_tb <- make_export_catalogue_tb(classified_tb)
+
+  prefix_path_1L_chr <- file.path(
+    config_ls$output_dir_1L_chr,
+    paste0(config_ls$export_prefix_1L_chr, "_", config_ls$batch_id_1L_chr)
+  )
+  readr::write_csv(export_tb, paste0(prefix_path_1L_chr, ".csv"))
+  saveRDS(export_tb, paste0(prefix_path_1L_chr, ".rds"))
+  readr::write_csv(summary_tb, paste0(prefix_path_1L_chr, "_summary.csv"))
+
+  report_tb <- make_styled_html_tb(classified_tb)
+  hidden_idx_vec <- which(names(report_tb) %in% c(".cost_shade", ".out_shade", ".ce_shade")) - 1L
+
+  col_defs_ls <- list()
+  if (length(hidden_idx_vec) > 0L) {
+    col_defs_ls <- list(list(visible = FALSE, targets = hidden_idx_vec))
+  }
+
+  dt_widget <- DT::datatable(
+    report_tb,
+    filter = "top",
+    extensions = "Buttons",
+    options = list(
+      pageLength = 25,
+      dom = "Bfrtip",
+      buttons = list("copy", "csv", "excel", "colvis"),
+      scrollX = TRUE,
+      columnDefs = col_defs_ls
+    ),
+    rownames = FALSE
+  ) %>%
+    DT::formatStyle(
+      "Cost",
+      valueColumns = ".cost_shade",
+      backgroundColor = DT::styleEqual(c("green_high", "red_high", "none"), c("#bbf7d0", "#fecaca", NA)),
+      color = DT::styleEqual(c("green_high", "red_high", "none"), c("#14532d", "#7f1d1d", NA)),
+      fontWeight = DT::styleEqual(c("green_high", "red_high", "none"), c("600", "600", "400"))
+    ) %>%
+    DT::formatStyle(
+      "Outcome",
+      valueColumns = ".out_shade",
+      backgroundColor = DT::styleEqual(c("green_high", "red_high", "none"), c("#bbf7d0", "#fecaca", NA)),
+      color = DT::styleEqual(c("green_high", "red_high", "none"), c("#14532d", "#7f1d1d", NA)),
+      fontWeight = DT::styleEqual(c("green_high", "red_high", "none"), c("600", "600", "400"))
+    ) %>%
+    DT::formatStyle(
+      "Cost_Effectiveness_Result",
+      valueColumns = ".ce_shade",
+      backgroundColor = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("#bbf7d0", "#dcfce7", "#fecaca", "#fee2e2", NA)
+      ),
+      color = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("#14532d", "#166534", "#7f1d1d", "#991b1b", NA)
+      ),
+      fontWeight = DT::styleEqual(
+        c("green_high", "green_mod", "red_high", "red_mod", "none"),
+        c("700", "600", "700", "500", "400")
+      )
+    )
+
+  html_path_1L_chr <- file.path(
+    config_ls$output_dir_1L_chr,
+    paste0(config_ls$batch_id_1L_chr, "_", config_ls$html_file_name_1L_chr)
+  )
+
+  tmp_html_1L_chr <- tempfile(pattern = "vc_report_", fileext = ".html")
+  htmlwidgets::saveWidget(
+    widget        = dt_widget,
+    file          = tmp_html_1L_chr,
+    selfcontained = TRUE
+  )
+
+  copied_lgl <- file.copy(from = tmp_html_1L_chr, to = html_path_1L_chr, overwrite = TRUE)
+  unlink(tmp_html_1L_chr, force = TRUE)
+
+  if (!isTRUE(copied_lgl) || !file.exists(html_path_1L_chr)) {
+    stop("Failed to copy HTML report to: ", html_path_1L_chr, call. = FALSE)
+  }
+
+  pf_summaries_out_ls <- write_pf_summaries_outputs(
+    classified_tb = classified_tb,
+    config_ls     = config_ls
+  )
+
+  invisible(structure(
+    html_path_1L_chr,
+    pf_summaries_html_path = pf_summaries_out_ls$html_path,
+    pf_summaries_ls        = pf_summaries_out_ls$summaries_ls
+  ))
+}
 write_visual_compare_html <- function(
     visual_compare_tb,
     file_path_chr = "visual_compare_interactive.html",
@@ -14673,38 +15481,3 @@ write_visual_compare_html <- function(
   if (isTRUE(open_browser_lgl)) utils::browseURL(full_path)
   invisible(full_path)
 }
-
-validate_scaled_ci_bounds <- function(master_ci_tb, min_scaled_point = 1e6) {
-  get_num <- function(nm) {
-    if (nm %in% names(master_ci_tb)) suppressWarnings(as.numeric(master_ci_tb[[nm]]))
-    else rep(NA_real_, nrow(master_ci_tb))
-  }
-  ce_val <- get_num("Cost_Effectiveness_Value")
-  ce_lo  <- get_num("CE_CI_Lower")
-  ce_hi  <- get_num("CE_CI_Upper")
-  co_val <- get_num("Incremental_Cost")
-  co_lo  <- get_num("Cost_CI_Lower")
-  co_hi  <- get_num("Cost_CI_Upper")
-  
-  master_ci_tb %>%
-    dplyr::mutate(
-      .ce_scale_gap = !is.na(ce_val) & abs(ce_val) >= min_scaled_point & (
-        (!is.na(ce_lo) & abs(ce_lo) < 0.01 * abs(ce_val)) |
-          (!is.na(ce_hi) & abs(ce_hi) < 0.01 * abs(ce_val))
-      ),
-      .co_scale_gap = !is.na(co_val) & abs(co_val) >= min_scaled_point & (
-        (!is.na(co_lo) & abs(co_lo) < 0.01 * abs(co_val)) |
-          (!is.na(co_hi) & abs(co_hi) < 0.01 * abs(co_val))
-      ),
-      .ci_order_bad = (!is.na(ce_lo) & !is.na(ce_hi) & ce_lo > ce_hi) |
-        (!is.na(co_lo) & !is.na(co_hi) & co_lo > co_hi)
-    ) %>%
-    dplyr::filter(.data$.ce_scale_gap | .data$.co_scale_gap | .data$.ci_order_bad) %>%
-    dplyr::select(dplyr::any_of(c(
-      "Paper_id", "Final_Intervention", "Perspective", "Statistic_Type",
-      "Cost_Effectiveness_Value", "CE_CI_Lower", "CE_CI_Upper",
-      "Incremental_Cost", "Cost_CI_Lower", "Cost_CI_Upper",
-      ".ce_scale_gap", ".co_scale_gap", ".ci_order_bad"
-    )))
-}
-

@@ -2,25 +2,12 @@
 # FULL VALUE CATALOGUE PIPELINE — 37 PAPERS (FIXED EXTENDED INPUT)
 # ==============================================================================
 
-suppressPackageStartupMessages({
-  library(ready4)
-})
-
-# ------------------------------------------------------------------------------
-# 1. Load Promoted Pipeline Functions
-# ------------------------------------------------------------------------------
-stopifnot(file.exists("R/functions.R"))
-parse(file = "R/functions.R")
-sys.source("R/functions.R", envir = .GlobalEnv)
-
 # Verify `raw_data_ls` has both `summary` and the already-fixed `extended` table
 stopifnot(
   is.list(raw_data_ls),
   all(c("summary", "extended") %in% names(raw_data_ls)),
   nrow(raw_data_ls$extended) > 0L
 )
-
-
 
 # ------------------------------------------------------------------------------
 # 2. Override Table for Verified Source / Extraction Discrepancies (37 Papers)
@@ -54,7 +41,7 @@ dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 
 config_37 <- make_he_pipeline_config_ls(
   extraction_scope_chr    = "full",
-  macro_cache_path_chr    = file.path(out_dir, "macro_index_2024_snapshot.rds"),
+  macro_cache_path_chr    = file.path(path_to_input_1L_chr,"//Processing//", "macro_index_2024_snapshot.rds"),
   stage1_ontology_ls      = make_stage1_ontology_ls(outcome_grammar_paper_ids_ls = list()),
   ce_source_overrides_tb  = NULL,
   qa_overrides_tb         = qa_overrides_tb,
