@@ -2385,6 +2385,10 @@ get_dimension_text <- function(
   )
   
 }
+get_high_quality_lgl <- function(quality_vec) {
+  q_low <- stringr::str_to_lower(stringr::str_squish(as.character(quality_vec)))
+  !is.na(q_low) & q_low %in% c("h", "high", "high quality")
+}
 get_int_or_na <- function(df, col) {
   if (col %in% names(df)) suppressWarnings(as.integer(df[[col]])) else rep(NA_integer_, nrow(df))
 }
@@ -8542,6 +8546,36 @@ make_sec_d_ce_chr <- function(
     TRUE ~ base_class_chr
   )
 }
+make_side_by_side_pf_tb <- function(aus_tb, intl_tb, pool_tb, key_cols_chr) {
+  prep_cohort_tb <- function(tb, prefix_1L) {
+    tb %>%
+      dplyr::transmute(
+        dplyr::across(dplyr::all_of(key_cols_chr)),
+        !!paste0(prefix_1L, "_Papers")      := .data[["Papers"]],
+        !!paste0(prefix_1L, "_Comparisons") := .data[["Comparisons"]],
+        !!paste0(prefix_1L, "_CE")          := .data[["Cost-effective"]],
+        !!paste0(prefix_1L, "_Not_CE")      := .data[["Not cost-effective"]],
+        !!paste0(prefix_1L, "_Uncertain")   := .data[["Uncertain cost-effectiveness"]],
+        !!paste0(prefix_1L, "_Pct_CE")      := round(100 * .data[["Cost-effective"]] / pmax(.data[["Comparisons"]], 1L), 1)
+      )
+  }
+  
+  pool_sbs_tb <- prep_cohort_tb(pool_tb, "Pooled")
+  aus_sbs_tb  <- prep_cohort_tb(aus_tb, "Aus")
+  intl_sbs_tb <- prep_cohort_tb(intl_tb, "Intl")
+  
+  count_cols_chr <- grep("_(Papers|Comparisons|CE|Not_CE|Uncertain)$",
+                         c(names(pool_sbs_tb), names(aus_sbs_tb), names(intl_sbs_tb)),
+                         value = TRUE)
+  
+  pool_sbs_tb %>%
+    dplyr::left_join(aus_sbs_tb, by = key_cols_chr) %>%
+    dplyr::left_join(intl_sbs_tb, by = key_cols_chr) %>%
+    dplyr::mutate(
+      dplyr::across(dplyr::all_of(unique(count_cols_chr)), ~ tidyr::replace_na(.x, 0L))
+    ) %>%
+    dplyr::arrange(dplyr::desc(.data[["Pooled_Papers"]]), dplyr::desc(.data[["Pooled_Comparisons"]]))
+}
 make_stage1_master_ls <- function(
     updated_inputs_ls,
     config_ls = make_he_pipeline_config_ls()
@@ -9218,9 +9252,16 @@ make_stage1_master_ls <- function(
     }
     make_paper_metadata_tb(extended_tb = ext_meta_tb, summary_tb = sum_meta_tb)
   } else {
-    sum_meta_tb %>%
-      dplyr::mutate(Paper_id = as.character(.data$Paper_id)) %>%
-      dplyr::distinct(.data$Paper_id, .keep_all = TRUE)
+    sum_stub_ext_tb <- sum_meta_tb %>%
+      dplyr::mutate(Paper_id = as.character(.data[["Paper_id"]])) %>%
+      dplyr::distinct(.data[["Paper_id"]], .keep_all = TRUE)
+    for (col_nm in c(
+      "Author_Year", "Country", "Year_of_Pricing", "Population extract",
+      "Diagnosis", "Setting_Category", "Study design (Cleaned)", "Intervention_Category"
+    )) {
+      if (!col_nm %in% names(sum_stub_ext_tb)) sum_stub_ext_tb[[col_nm]] <- NA_character_
+    }
+    make_paper_metadata_tb(extended_tb = sum_stub_ext_tb, summary_tb = sum_meta_tb)
   }
   
   reporting_master_tb <- make_reporting_master_tb(
@@ -11359,7 +11400,43 @@ transform_cost_outcome_uncertainty_bounds <- function(
       )
     )
 }
-
+transform_reviewer_ce <- function(ce_code_raw_chr, item_nbr_int = NA_integer_) {
+  purrr::map2_chr(ce_code_raw_chr, item_nbr_int, function(raw_1L, idx_1L) {
+    txt <- dplyr::coalesce(as.character(raw_1L), "")
+    lines_chr <- stringr::str_squish(unlist(stringr::str_split(txt, "[\\r\\n]+")))
+    lines_chr <- lines_chr[nzchar(lines_chr)]
+    if (length(lines_chr) == 0L) return(NA_character_)
+    
+    if (any(stringr::str_detect(lines_chr, "^\\(\\d+\\)"))) {
+      nums_int <- suppressWarnings(as.integer(stringr::str_match(lines_chr, "^\\((\\d+)\\)")[, 2L]))
+      vals_chr <- vapply(
+        stringr::str_remove(lines_chr, "^\\(\\d+\\)\\s*"),
+        transform_single_reviewer_ce_chr,
+        character(1L)
+      )
+      if (!is.na(idx_1L) && idx_1L %in% nums_int) {
+        hit <- vals_chr[match(idx_1L, nums_int)]
+        if (!is.na(hit)) return(hit)
+      }
+      uniq_vals <- unique(stats::na.omit(vals_chr))
+      if (length(uniq_vals) == 1L) return(uniq_vals[1L])
+      return("Uncertain")
+    }
+    
+    transform_single_reviewer_ce_chr(paste(lines_chr, collapse = " "))
+  })
+}
+transform_single_reviewer_ce_chr <- function(lbl_1L_chr) {
+  x <- stringr::str_to_lower(stringr::str_squish(dplyr::coalesce(as.character(lbl_1L_chr), "")))
+  dplyr::case_when(
+    !nzchar(x)                                                               ~ NA_character_,
+    stringr::str_detect(x, "marginal")                                       ~ "Marginally CE",
+    stringr::str_detect(x, "\\b(not\\s*ce|not\\s*cost[- ]?effective|no)\\b") ~ "Not CE",
+    stringr::str_detect(x, "\\buncertain\\b")                                ~ "Uncertain",
+    stringr::str_detect(x, "\\b(ce|cost[- ]?effective|yes)\\b")              ~ "CE",
+    TRUE                                                                     ~ NA_character_
+  )
+}
 transform_to_deduplicated_units <- function(
     .data,
     grain_cols_chr
@@ -13824,6 +13901,36 @@ transform_to_flag_complex_results <- function(
     )
   
 }
+transform_to_harmonize_pf_taxonomy <- function(tb) {
+  pf_clean_chr <- vapply(tb[["Class_PF_Category"]], function(val_1L) {
+    raw <- stringr::str_squish(dplyr::coalesce(as.character(val_1L), ""))
+    if (!nzchar(raw) || raw %in% c("NA", "TBD", "Unspecified", "<NA>")) return(NA_character_)
+    
+    # Insert missing pipe delimiter where lowercase/closing-paren meets Uppercase
+    raw_split <- stringr::str_replace_all(raw, "([a-z\\)])([A-Z])", "\\1 | \\2")
+    tokens_chr <- unlist(stringr::str_split(raw_split, "\\s*\\|\\s*"))
+    norm_chr <- vapply(tokens_chr, transform_to_normalized_pf_token, character(1L))
+    norm_chr <- sort(unique(stats::na.omit(norm_chr)))
+    
+    if (length(norm_chr) == 0L) NA_character_ else paste(norm_chr, collapse = " | ")
+  }, character(1L))
+  
+  tb %>%
+    dplyr::mutate(
+      Class_PF_Category = pf_clean_chr,
+      Class_SPT_Code    = stringr::str_squish(as.character(.data[["Class_SPT_Code"]])),
+      Class_SPT_Code    = dplyr::if_else(
+        is.na(.data[["Class_SPT_Code"]]) | .data[["Class_SPT_Code"]] %in% c("", "NA"),
+        NA_character_,
+        .data[["Class_SPT_Code"]]
+      ),
+      Class_SPT_Code    = stringr::str_replace_all(
+        .data[["Class_SPT_Code"]],
+        c("^MIXED:" = "Mixed:", "\\bTF CBT\\b" = "TF-CBT")
+      )
+    )
+}
+
 transform_to_normalize_metric_boundary <- function(
     status_chr,
     metric_role_chr = c("cost", "outcome")
@@ -13876,6 +13983,58 @@ transform_to_normalize_time_horizons <- function(
       
     )
   
+}
+transform_to_normalized_pf_token <- function(tok_1L_chr) {
+  x <- stringr::str_squish(dplyr::coalesce(as.character(tok_1L_chr), ""))
+  if (!nzchar(x) || x %in% c("NA", "TBD", "Unspecified", "<NA>")) return(NA_character_)
+  
+  key <- stringr::str_to_lower(x)
+  key <- stringr::str_replace_all(key, "\\s*&\\s*", " and ")
+  key <- stringr::str_squish(key)
+  
+  dplyr::case_when(
+    key %in% c("structured psychological therapies (spt)", "structured psychological therapies") ~
+      "Structured Psychological Therapies (SPT)",
+    key %in% c("primary care", "primary care team", "primary care teams") ~
+      "Primary Care",
+    key %in% c("clinical community treatment team", "clinical community treatment teams") ~
+      "Clinical Community Treatment Teams",
+    key %in% c("other structured / lifestyle interventions", "other structured/lifestyle interventions") ~
+      "Other Structured / Lifestyle Interventions",
+    key %in% c("screen and guide", "screen and guide treatment") ~
+      "Screen & Guide",
+    key %in% c("support and rehabilitation services") ~
+      "Support and Rehabilitation Services",
+    key %in% c("support and rehabilitation services (individual)") ~
+      "Support and Rehabilitation Services (Individual)",
+    key %in% c("family and carer support") ~
+      "Family and Carer Support",
+    key %in% c("acute inpatient services (hospital)") ~
+      "Acute Inpatient Services (Hospital)",
+    key %in% c("peer work") ~
+      "Peer Work",
+    key %in% c("consultation liaison") ~
+      "Consultation Liaison",
+    key %in% c("care coordination and liaison services") ~
+      "Care Coordination and Liaison Services",
+    key %in% c("acute care teams", "acute care team") ~
+      "Acute Care Teams",
+    key %in% c("day programs", "day program") ~
+      "Day Programs",
+    key %in% c("sub-acute services (residential)") ~
+      "Sub-Acute Services (Residential)",
+    key %in% c("sub-acute services (hospital)") ~
+      "Sub-Acute Services (Hospital)",
+    stringr::str_detect(key, "^sub-acute services \\(step") ~
+      "Sub-Acute Services (Step Up / Step Down)",
+    stringr::str_detect(key, "^non-acute extended treatment") ~
+      "Non-Acute Extended Treatment and Rehabilitation Services",
+    stringr::str_detect(key, "^mass promotion of help-seeking") ~
+      "Mass Promotion of Help-Seeking Attitudes and Behaviours",
+    key %in% c("other multi") ~
+      "Other Multi",
+    TRUE ~ x
+  )
 }
 transform_to_resolved_perspectives <- function(
     .data,
@@ -14052,6 +14211,45 @@ update_input_data_ls <- function(
   }
   
   out_ls
+}
+update_intl_raw_ls <- function(intl_summary_tb, intl_extended_tb) {
+  ext_collapsed_tb <- intl_extended_tb %>%
+    dplyr::mutate(
+      Paper_id = stringr::str_squish(as.character(.data[["paper_id"]])),
+      Results  = stringr::str_trim(as.character(.data[["Results"]]))
+    ) %>%
+    dplyr::group_by(.data[["Paper_id"]]) %>%
+    dplyr::summarise(
+      Raw_Extended_Results_Text = {
+        v <- unique(stats::na.omit(.data[["Results"]]))
+        v <- v[nzchar(v)]
+        if (length(v) == 0L) NA_character_ else paste(v, collapse = "\n")
+      },
+      .groups = "drop"
+    )
+  
+  sum_prep_tb <- intl_summary_tb %>%
+    dplyr::mutate(
+      .summary_row_id          = dplyr::row_number(),
+      Paper_id                 = stringr::str_squish(as.character(.data[["paper_id"]])),
+      # Paper-level fields consumed by make_paper_metadata_tb()
+      Author_Year              = stringr::str_squish(as.character(.data[["Lead author (Year)"]])),
+      Year_of_Pricing          = as.character(.data[["Year of pricing & Discounting"]]),
+      `Population extract`     = as.character(.data[["Target population"]]),
+      Diagnosis                = NA_character_,
+      Setting_Category         = as.character(.data[["Delivery Setting"]]),
+      `Study design (Cleaned)` = as.character(.data[["Study design"]]),
+      Intervention_Category    = NA_character_,
+      `Evaluation methods`     = as.character(.data[["Evaluation method"]]),
+      # Row-level passthrough audit & reviewer classification metadata
+      Cost_Components          = as.character(.data[["Costs"]]),
+      CE_Code_Raw              = stringr::str_trim(as.character(.data[["CE Code"]])),
+      CE_Effective_Raw         = stringr::str_trim(as.character(.data[["Cost-effective"]])),
+      EAG_PF_Fallback_Chr      = stringr::str_squish(as.character(.data[["EAG Planning Framework category"]]))
+    ) %>%
+    dplyr::left_join(ext_collapsed_tb, by = "Paper_id")
+  
+  list(summary = sum_prep_tb, extended = NULL)
 }
 update_master_with_passthrough_meta <- function(
     master_tb,
@@ -14351,6 +14549,106 @@ update_to_clean_filtered_catalogue_tb <- function(joined_tb, pipe_res_ls, config
   }
 
   prep_tb
+}
+update_to_filter_intl <- function(tb) {
+  neuromod_med_pat_1L_chr <- paste0(
+    "(neuromodulation|\\bect\\b|electroconvulsive|\\brtms\\b|\\bitbs\\b|\\bdtms\\b|\\btdcs\\b|",
+    "transcranial|deep brain|\\bdbs\\b|neurofeedback|vagus nerve|cranial electrostimulation|",
+    "alpha-stim|^pharmacotherapy$|\\bsertraline\\b|\\besketamine\\b|\\bketamine\\b)"
+  )
+  
+  out_tb <- tb %>%
+    transform_to_harmonize_pf_taxonomy() %>%
+    dplyr::mutate(
+      # Fix 3 parser-bleed numeric artifacts identified in QA
+      Cost_Effectiveness_Value = dplyr::case_when(
+        .data[["Paper_id"]] == "5464" & .data[["Cost_Effectiveness_Value"]] > 1e9 ~ 22915,
+        .data[["Paper_id"]] == "5759" & .data[["Cost_Effectiveness_Value"]] > 1e9 ~ 27848,
+        .data[["Paper_id"]] == "5706" & .data[["Cost_Effectiveness_Value"]] > 1e6 ~ 1.52,
+        TRUE ~ .data[["Cost_Effectiveness_Value"]]
+      ),
+      Statistic_Type = dplyr::if_else(
+        .data[["Paper_id"]] == "5706" & .data[["Cost_Effectiveness_Value"]] == 1.52,
+        "BCR",
+        .data[["Statistic_Type"]]
+      ),
+      # Normalize perspective labels
+      Perspective_Raw = .data[["Perspective"]],
+      Perspective = dplyr::case_when(
+        stringr::str_detect(.data[["Perspective"]], stringr::regex("^healthcare", ignore_case = TRUE)) ~ "Healthcare",
+        stringr::str_detect(.data[["Perspective"]], stringr::regex("^payer", ignore_case = TRUE))      ~ "Payer",
+        stringr::str_detect(.data[["Perspective"]], stringr::regex("societal", ignore_case = TRUE))    ~ "Societal",
+        TRUE ~ .data[["Perspective"]]
+      ),
+      .persp_rank = dplyr::case_when(
+        .data[["Perspective"]] == "Healthcare"                    ~ 1L,
+        .data[["Perspective"]] == "Payer"                         ~ 2L,
+        .data[["Perspective"]] == "Societal"                      ~ 3L,
+        .data[["Perspective"]] == "Provider"                      ~ 4L,
+        .data[["Perspective"]] == "Unspecified_Multi_Perspective" ~ 5L,
+        TRUE                                                      ~ 6L
+      ),
+      .out_rank = dplyr::case_when(
+        toupper(dplyr::coalesce(.data[["Outcome_Measure"]], "")) == "QALY" ~ 1L,
+        toupper(dplyr::coalesce(.data[["Outcome_Measure"]], "")) == "DALY" ~ 2L,
+        TRUE                                                               ~ 3L
+      ),
+      # Flag out-of-scope medications / procedures / neuromodulation
+      .is_sole_med_proc = !is.na(.data[["Class_PF_Category"]]) &
+        stringr::str_squish(.data[["Class_PF_Category"]]) == "Medications and procedures (out of scope)",
+      .is_neuromod_or_med_arm = stringr::str_detect(
+        paste(
+          dplyr::coalesce(.data[["Final_Intervention"]], ""),
+          dplyr::coalesce(.data[["Class_SPT_Code"]], "")
+        ),
+        stringr::regex(neuromod_med_pat_1L_chr, ignore_case = TRUE)
+      ),
+      # Clean "Medications and procedures (out of scope)" token from multi-arm study labels
+      Class_PF_Category = dplyr::if_else(
+        !is.na(.data[["Class_PF_Category"]]) & !.data[[".is_sole_med_proc"]],
+        stringr::str_squish(
+          stringr::str_remove_all(
+            .data[["Class_PF_Category"]],
+            "(^|\\s*\\|\\s*)Medications and procedures \\(out of scope\\)(\\s*\\|\\s*|$)"
+          )
+        ),
+        .data[["Class_PF_Category"]]
+      ),
+      Class_PF_Category = dplyr::na_if(.data[["Class_PF_Category"]], "")
+    ) %>%
+    # 1. Exclude medications, procedures, and neuromodulation
+    dplyr::filter(!.data[[".is_sole_med_proc"]], !.data[[".is_neuromod_or_med_arm"]]) %>%
+    # 2. Highest-priority perspective per comparison (Healthcare > Payer > Societal)
+    dplyr::group_by(
+      .data[["Paper_id"]],
+      .data[["Final_Intervention"]],
+      .data[["Final_Comparator"]],
+      .data[["Time_Horizon"]]
+    ) %>%
+    dplyr::filter(.data[[".persp_rank"]] == min(.data[[".persp_rank"]], na.rm = TRUE)) %>%
+    # 3. Outcome priority per comparison (QALY > DALY > Other)
+    dplyr::filter(.data[[".out_rank"]] == min(.data[[".out_rank"]], na.rm = TRUE)) %>%
+    dplyr::ungroup() %>%
+    # 4. Drop redundant "Unknown" header stubs when a substantive CE row exists for that slice
+    dplyr::group_by(
+      .data[["Paper_id"]],
+      .data[["Final_Intervention"]],
+      .data[["Final_Comparator"]],
+      .data[["Time_Horizon"]],
+      .data[["Perspective"]],
+      .data[["Outcome_Measure"]]
+    ) %>%
+    dplyr::mutate(
+      .has_substantive_ce = any(
+        dplyr::coalesce(.data[["Cost_Effectiveness_Status"]], "Unknown") != "Unknown" |
+          !is.na(.data[["Cost_Effectiveness_Value"]])
+      )
+    ) %>%
+    dplyr::filter(!.data[[".has_substantive_ce"]] | dplyr::coalesce(.data[["Cost_Effectiveness_Status"]], "Unknown") != "Unknown") %>%
+    dplyr::ungroup() %>%
+    dplyr::select(-".persp_rank", -".out_rank", -".is_sole_med_proc", -".is_neuromod_or_med_arm", -".has_substantive_ce")
+  
+  out_tb
 }
 update_to_normalized_list <- function(
     patterns_ls
