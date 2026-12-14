@@ -2,82 +2,8 @@
 # 1. Normalizer for Intervention Description Codes
 # ==============================================================================
 
-make_grouped_ce_summary_tb <- function(data_tb, grp_cols_chr) {
-  work_tb <- data_tb %>%
-    dplyr::mutate(
-      PF_Category = dplyr::coalesce(
-        dplyr::na_if(stringr::str_squish(get_vec_typed(., "Class_PF_Category", "character")), ""),
-        "Unspecified"
-      ),
-      Sub_Category = dplyr::coalesce(
-        dplyr::na_if(stringr::str_squish(get_vec_typed(., "Class_SPT_Code", "character")), ""),
-        "None / NA"
-      ),
-      Intervention_Description_Code = dplyr::coalesce(
-        dplyr::na_if(stringr::str_squish(get_vec_typed(., "Intervention_Description_Code", "character")), ""),
-        "Unspecified"
-      ),
-      .ce_class = dplyr::coalesce(
-        dplyr::na_if(stringr::str_squish(get_vec_typed(., "CE_Classification", "character")), ""),
-        "Uncertain"
-      ),
-      .cost_lo = get_vec_typed(., "Cost_CI_Lower", "numeric"),
-      .cost_hi = get_vec_typed(., "Cost_CI_Upper", "numeric"),
-      .out_lo  = get_vec_typed(., "Outcome_CI_Lower", "numeric"),
-      .out_hi  = get_vec_typed(., "Outcome_CI_Upper", "numeric"),
-      .cost_saving_lgl = !is.na(.data$.cost_lo) & !is.na(.data$.cost_hi) & (.data$.cost_lo < 0) & (.data$.cost_hi < 0),
-      .cost_inc_lgl    = !is.na(.data$.cost_lo) & !is.na(.data$.cost_hi) & (.data$.cost_lo > 0) & (.data$.cost_hi > 0),
-      .cost_unc_lgl    = !.data$.cost_saving_lgl & !.data$.cost_inc_lgl,
-      .out_pos_lgl     = !is.na(.data$.out_lo) & !is.na(.data$.out_hi) & (.data$.out_lo > 0) & (.data$.out_hi > 0),
-      .out_neg_lgl     = !is.na(.data$.out_lo) & !is.na(.data$.out_hi) & (.data$.out_lo < 0) & (.data$.out_hi < 0),
-      .out_unc_lgl     = !.data$.out_pos_lgl & !.data$.out_neg_lgl,
-      .ce_unc_lgl      = stringr::str_detect(.data$.ce_class, stringr::regex("uncertain", ignore_case = TRUE)),
-      .ce_yes_lgl      = !.data$.ce_unc_lgl & (stringr::str_detect(.data$.ce_class, "^CE(\\s|$|\\()") | (.data$.ce_class == "Marginally CE")),
-      .ce_no_lgl       = !.data$.ce_unc_lgl & !.data$.ce_yes_lgl & stringr::str_detect(.data$.ce_class, "^Not CE")
-    )
-  
-  work_tb %>%
-    dplyr::group_by(dplyr::across(dplyr::all_of(grp_cols_chr))) %>%
-    dplyr::summarise(
-      Comparisons                    = dplyr::n(),
-      Papers                         = dplyr::n_distinct(stats::na.omit(get_vec_typed(dplyr::cur_data_all(), "Paper_id", "character"))),
-      `Cost saving`                  = sum(.data$.cost_saving_lgl, na.rm = TRUE),
-      `Cost increasing`              = sum(.data$.cost_inc_lgl, na.rm = TRUE),
-      `Uncertain cost impacts`       = sum(.data$.cost_unc_lgl, na.rm = TRUE),
-      `Positive outcomes`            = sum(.data$.out_pos_lgl, na.rm = TRUE),
-      `Negating outcomes`            = sum(.data$.out_neg_lgl, na.rm = TRUE),
-      `Uncertain outcomes`           = sum(.data$.out_unc_lgl, na.rm = TRUE),
-      `Cost-effective`               = sum(.data$.ce_yes_lgl, na.rm = TRUE),
-      `Not cost-effective`           = sum(.data$.ce_no_lgl, na.rm = TRUE),
-      `Uncertain cost-effectiveness` = sum(.data$.ce_unc_lgl, na.rm = TRUE),
-      .groups                        = "drop"
-    ) %>%
-    dplyr::arrange(dplyr::desc(.data$Papers), dplyr::across(dplyr::all_of(grp_cols_chr)))
-}
-transform_to_normalized_inter_desc_code <- function(code_vec) {
-  x <- stringr::str_squish(as.character(code_vec))
-  x <- dplyr::if_else(is.na(x) | x %in% c("", "NA", "TBD", "Unspecified"), NA_character_, x)
-  key <- stringr::str_to_lower(x)
-  
-  dplyr::case_when(
-    is.na(key)                                     ~ NA_character_,
-    key == "collaborative care"                    ~ "Collaborative care",
-    key == "support services"                      ~ "Support services",
-    key == "screening and assessment"              ~ "Screening and assessment",
-    key == "complementary/lifestyle therapy"       ~ "Complementary/Lifestyle therapy",
-    key == "training for health professionals"     ~ "Training for health professionals",
-    key == "cognitive training"                    ~ "Cognitive training",
-    key == "stepped care"                          ~ "Stepped care",
-    key == "service model"                         ~ "Service model",
-    key == "multicomponent"                        ~ "Multicomponent",
-    key == "psychotherapy"                         ~ "Psychotherapy",
-    key == "psychoeducation"                       ~ "Psychoeducation",
-    key == "parenting"                             ~ "Parenting",
-    key == "rehabilitation"                        ~ "Rehabilitation",
-    key == "neuromodulation"                       ~ "Neuromodulation",
-    TRUE                                           ~ x
-  )
-}
+
+
 
 # ==============================================================================
 # 2. Attach Intervention_Description_Code to International & Inspect Australia

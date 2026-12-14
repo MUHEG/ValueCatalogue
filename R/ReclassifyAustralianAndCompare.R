@@ -1,24 +1,4 @@
-transform_aus_inter_descriptions <- function(final_inter_chr, pf_cat_chr, spt_code_chr) {
-  txt_low <- stringr::str_to_lower(stringr::str_squish(dplyr::coalesce(final_inter_chr, "")))
-  pf_low  <- stringr::str_to_lower(stringr::str_squish(dplyr::coalesce(pf_cat_chr, "")))
-  spt_low <- stringr::str_to_lower(stringr::str_squish(dplyr::coalesce(spt_code_chr, "")))
-  
-  raw_code <- dplyr::case_when(
-    stringr::str_detect(txt_low, "^stepped care\\b")                             ~ "Stepped care",
-    stringr::str_detect(txt_low, "^multicomponent\\b")                           ~ "Multicomponent",
-    stringr::str_detect(txt_low, "^support services?\\b")                        ~ "Support services",
-    stringr::str_detect(txt_low, "^lifestyle therapy\\b|dietary")                ~ "Complementary/Lifestyle therapy",
-    stringr::str_detect(txt_low, "parenting")                                    ~ "Parenting",
-    stringr::str_detect(txt_low, "\\bpsychoeducation\\b")                        ~ "Psychoeducation",
-    stringr::str_detect(txt_low, "^psychotherapy\\b|\\bcbt\\b|family therapy|trauma-focused|\\baft\\b|\\bfbt\\b") ~ "Psychotherapy",
-    stringr::str_detect(txt_low, "^hype\\b")                                     ~ "Service model",
-    !is.na(spt_code_chr) & nzchar(stringr::str_squish(spt_code_chr))             ~ "Psychotherapy",
-    stringr::str_detect(pf_low, "lifestyle")                                     ~ "Complementary/Lifestyle therapy",
-    TRUE                                                                         ~ NA_character_
-  )
-  
-  transform_to_normalized_inter_desc_code(raw_code)
-}
+
 
 # ==============================================================================
 # 1. Inspect Raw Aus_37 Intervention Description Fields & Map Canonical Codes

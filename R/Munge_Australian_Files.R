@@ -24,3 +24,47 @@ intl_extended_tb <- intl_studies_ls %>% purrr::map_dfr(~{
 #                 }
 #               }
 #   )
+
+# ==============================================================================
+# 1. Scan Workspace & Project Folders for the Codebook Spreadsheet
+# ==============================================================================
+candidate_files_chr <- list.files(
+  path       = path_to_input_1L_chr,
+  pattern    = "\\.(xlsx|xls|csv)$",
+  recursive  = TRUE,
+  full.names = TRUE
+)
+
+cat("=== Candidate Spreadsheet Files in Project Folder ===\n")
+print(basename(candidate_files_chr))
+
+# Inspect sheet names of any Excel workbooks found
+xlsx_files_chr <- grep("\\.xlsx$", candidate_files_chr, ignore.case = TRUE, value = TRUE)
+if (length(xlsx_files_chr) > 0L && requireNamespace("readxl", quietly = TRUE)) {
+  cat("\n=== Excel Sheet Names ===\n")
+  for (f_1L in xlsx_files_chr) {
+    cat("File:", basename(f_1L), "\n")
+    print(readxl::excel_sheets(f_1L))
+  }
+}
+
+
+
+# ==============================================================================
+# 2. Extract Unique Active Codes Currently Used in eag_menu_tb
+# ==============================================================================
+get_active_tokens_chr <- function(vec) {
+  toks <- unlist(stringr::str_split(as.character(vec), "\\s*[|,]\\s*"))
+  toks <- stringr::str_squish(toks)
+  sort(unique(toks[nzchar(toks) & !toks %in% c("Unspecified", "General / None", "NA")]))
+}
+
+active_codes_ls <- list(
+  PF_Subcategory = get_active_tokens_chr(eag_menu_tb[["PF_Subcategory"]]),
+  Disorder       = get_active_tokens_chr(eag_menu_tb[["Disorder"]]),
+  Severity       = get_active_tokens_chr(eag_menu_tb[["Severity"]]),
+  Population     = get_active_tokens_chr(eag_menu_tb[["Population"]])
+)
+
+cat("\n=== Active Codes Appearing in eag_menu_tb ===\n")
+print(active_codes_ls)
