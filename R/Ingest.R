@@ -12,7 +12,16 @@ intl_extended_tb <- intl_studies_ls %>% purrr::map_dfr(~{
   }
   data_tb %>% dplyr::select(c("paper_id", "Results")) %>% dplyr::mutate(paper_id = as.character(paper_id))
 })
-
+effectiveness_1_tb <- readxl::read_xlsx(paste0(path_to_input_1L_chr,"/Effectiveness/Effectiveness_Evidence_FINAL.xlsx"), sheet ="Cochrane + Orygen Evidence")
+effectiveness_2_tb <- readxl::read_xlsx(paste0(path_to_input_1L_chr,"/Effectiveness/Effectiveness_Evidence_FINAL.xlsx"), sheet ="APS Review (2024)")
+effectiveness_2_tb <- effectiveness_2_tb %>%
+  dplyr::rename(`PF category` = `PF Category:\r\nStructured Psychological Therapies (SPT)`)
+effectiveness_1_tb <- effectiveness_1_tb %>% dplyr::select(-c("Lead author, Year", "paper_id", "Number of studies (+ types)", "Any from Australia?", "Key findings",  "Quality", "Setting or context"))
+effectiveness_2_tb <- effectiveness_2_tb %>% dplyr::select(-c(`Level of evidence`, Notes))
+effectiveness_tb <- dplyr::bind_rows(effectiveness_1_tb, effectiveness_2_tb)
+nominations_tb <- readxl::read_xlsx(paste0(path_to_input_1L_chr,"/Nominations/Survey_2_FINAL_CL.xlsx"))
+nominations_tb <- nominations_tb %>% dplyr::filter(`Candidate code`!="NO")
+nominations_tb <- nominations_tb %>% dplyr::select(-c("In CE file?"  , "Is it CE?",  "In Effectiveness file?", "Other Effectiveness Evidence? (eg grey lit)", "My thoughts", "Notes"))
 # raw_data_ls <- file_names_ls %>%
 #   purrr::map2(sheet_names_ls,
 #               ~{
@@ -53,11 +62,7 @@ if (length(xlsx_files_chr) > 0L && requireNamespace("readxl", quietly = TRUE)) {
 # ==============================================================================
 # 2. Extract Unique Active Codes Currently Used in eag_menu_tb
 # ==============================================================================
-get_active_tokens_chr <- function(vec) {
-  toks <- unlist(stringr::str_split(as.character(vec), "\\s*[|,]\\s*"))
-  toks <- stringr::str_squish(toks)
-  sort(unique(toks[nzchar(toks) & !toks %in% c("Unspecified", "General / None", "NA")]))
-}
+
 
 active_codes_ls <- list(
   PF_Subcategory = get_active_tokens_chr(eag_menu_tb[["PF_Subcategory"]]),

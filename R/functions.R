@@ -247,6 +247,11 @@ add_study_classifications <- function(data_tb, class_meta_tb) {
   
   collapsed_tb[, !duplicated(names(collapsed_tb)), drop = FALSE]
 }
+get_active_tokens_chr <- function(vec) {
+  toks <- unlist(stringr::str_split(as.character(vec), "\\s*[|,]\\s*"))
+  toks <- stringr::str_squish(toks)
+  sort(unique(toks[nzchar(toks) & !toks %in% c("Unspecified", "General / None", "NA")]))
+}
 get_canonical_currency_chr <- function(curr_code_chr) {
   stringr::str_remove(as.character(curr_code_chr), "_BARE_DOLLAR$")
 }
