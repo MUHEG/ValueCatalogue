@@ -1,0 +1,154 @@
+---
+title: "A menu of candidate services and supports for review at Meeting 1 of the Value in Mind Expert Advisory Group"
+date: "`r params$report_date_1L`"
+params:
+  report_date_1L: ""
+  bundle_rds_1L: ""
+  functions_path_1L: "R/functions.R"
+  font_1L: "Arial"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 1
+    number_sections: false
+    latex_engine: xelatex
+  word_document:
+    toc: false
+    number_sections: false
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 1
+    number_sections: false
+    self_contained: true
+geometry: "a4paper,landscape,margin=12mm"
+mainfont: "Arial"
+sansfont: "Arial"
+header-includes:
+  - \let\oldtableofcontents\tableofcontents
+  - \renewcommand{\tableofcontents}{\clearpage\oldtableofcontents\clearpage}
+---
+
+**Note:** *This report contains unpublished research findings and is not for dissemination outside the Value in Mind Expert Advisory Group and Project Team.*
+
+```{r setup, include=FALSE}
+knitr::opts_chunk[['set']](echo = FALSE, message = FALSE, warning = FALSE)
+library(dplyr)
+library(stringr)
+library(flextable)
+library(officer)
+
+source(params[['functions_path_1L']], local = TRUE)
+bundle_ls   <- readRDS(params[['bundle_rds_1L']])
+menu_tb     <- bundle_ls[['menu_tb']]
+codebook_tb <- bundle_ls[['codebook_tb']]
+counts_ls   <- bundle_ls[['summary_counts_ls']]
+
+flextable::set_flextable_defaults(
+  font.family    = params[['font_1L']],
+  font.size      = 7.5,
+  padding.top    = 3,
+  padding.bottom = 3,
+  padding.left   = 3.5,
+  padding.right  = 3.5,
+  border.color   = '#CBD5E1'
+)
+```
+
+\newpage
+
+# Guide and abbreviations
+
+## How to read this intervention menu
+This menu integrates `r counts_ls[['unique_aus_n']]` Australian and `r counts_ls[['unique_intl_n']]` International high-quality (Quality = H) economic evaluation comparisons of in-scope services and supports with `r counts_ls[['unique_eff_n']]` effectiveness evidence syntheses and `r counts_ls[['unique_nom_n']]` stakeholder nominations, organised by Chapter (Planning Framework Category) > Subsection (Intervention Type) > Category > Disorder > Severity > Population (Age Group).
+
+## Grouping rules:
+
+ - Comparisons spanning multiple Planning Framework categories appear under every applicable Planning Framework Category chapter so each service chapter captures all relevant evidence.
+
+ - Within each Planning Framework Category chapter, all multi-component Mixed: intervention combinations are consolidated into a single Mixed subsection.
+
+ -  Where 100% of effectiveness records for a stratum share a single outcome (Yes, No, or Uncertain), that value is shown in Effective; where outcomes differ within the stratum (Varies by feature), Variation by Feature identifies which delivery or population attributes account for the difference.
+
+ - Where detailed intervention descriptions are recorded, table rows carry an alphabetical label (a), (b), … in the Category column keyed to the Note — Included services and supports; list directly beneath the table.
+ 
+```{r}
+legend_tb <- tibble::tibble(
+  `Visual Encoding` = c(
+    'White descriptor row (Unshaded)',
+    'Slate-grey descriptor row (Shaded)',
+    'Green result cell',
+    'Red result cell',
+    'Amber result cell',
+    'Indigo result cell'
+  ),
+  `Interpretation for EAG Assessment Priority` = c(
+    'Active candidate: 0 high-quality Australian economic evaluations identified for this stratum.',
+    'Already assessed in Australia: >= 1 high-quality Australian comparison exists (lower priority for de novo Australian assessment).',
+    'Positive finding: Cost-effective (CE / Marginally CE) or 100% clinically effective (Yes).',
+    'Negative finding: Not cost-effective (Not CE) or 100% not clinically effective (No).',
+    'Uncertain finding: Statistically uncertain ICER/net benefit or 100% uncertain clinical effectiveness.',
+    'Varies by feature: Clinical effectiveness varies across delivery modality, delivery arrangement, deliverer, or population subgroup.'
+  )
+)
+
+flextable::flextable(legend_tb) %>%
+  flextable::theme_box() %>%
+  flextable::bg(part = 'header', bg = '#1E293B') %>%
+  flextable::color(part = 'header', color = '#FFFFFF') %>%
+  flextable::bold(part = 'header') %>%
+  flextable::bg(i = 1, j = 1, bg = '#FFFFFF') %>%
+  flextable::bg(i = 2, j = 1, bg = '#E2E8F0') %>% flextable::color(i = 2, j = 1, color = '#475569') %>%
+  flextable::bg(i = 3, j = 1, bg = '#D1FAE5') %>% flextable::color(i = 3, j = 1, color = '#065F46') %>%
+  flextable::bg(i = 4, j = 1, bg = '#FEE2E2') %>% flextable::color(i = 4, j = 1, color = '#991B1B') %>%
+  flextable::bg(i = 5, j = 1, bg = '#FEF3C7') %>% flextable::color(i = 5, j = 1, color = '#92400E') %>%
+  flextable::bg(i = 6, j = 1, bg = '#E0E7FF') %>% flextable::color(i = 6, j = 1, color = '#3730A3') %>%
+  flextable::width(j = 1, width = 2.6) %>%
+  flextable::width(j = 2, width = 8.0)
+```
+
+\newpage
+
+```{r}
+all_cats_chr  <- sort(unique(menu_tb[['PF_Category']]))
+tail_cats_chr <- intersect('Other', all_cats_chr)
+pf_cats_chr   <- c(setdiff(all_cats_chr, tail_cats_chr), tail_cats_chr)
+
+for (chap_idx in seq_along(pf_cats_chr)) {
+  pf_1L  <- pf_cats_chr[chap_idx]
+  cat_tb <- dplyr::filter(menu_tb, .data[['PF_Category']] == pf_1L)
+  n_aus  <- sum(cat_tb[['Aus_Total']])
+  n_intl <- sum(cat_tb[['Intl_Total']])
+  n_act  <- sum(!cat_tb[['Aus_Already_Assessed']])
+  n_eff  <- sum(cat_tb[['Eff_Total']] > 0L)
+
+  cat('\n\\newpage\n\n')
+  cat(sprintf('# %d. %s\n\n', chap_idx, pf_1L))
+  cat(sprintf('**Chapter Summary:** %d unique strata (%d active candidates without HQ Australian evaluation; %d with effectiveness synthesis) | %d Australian and %d International high-quality CE comparisons.\n\n',
+              nrow(cat_tb), n_act, n_eff, n_aus, n_intl))
+
+  raw_itypes_chr  <- unique(cat_tb[['Intervention_Type']])
+  tail_itypes_chr <- intersect(c('Mixed', 'General / Unspecified', 'General / None', 'Unspecified'), raw_itypes_chr)
+  main_itypes_chr <- setdiff(raw_itypes_chr, tail_itypes_chr)
+  main_labels_chr <- vapply(main_itypes_chr, get_intv_type_heading_chr, character(1L), cb_tb = codebook_tb)
+  main_itypes_chr <- main_itypes_chr[order(stringr::str_to_lower(main_labels_chr))]
+  intv_types_chr  <- c(main_itypes_chr, tail_itypes_chr)
+
+  for (itype_1L in intv_types_chr) {
+    sub_tb         <- dplyr::filter(cat_tb, .data[['Intervention_Type']] == itype_1L)
+    sub_heading_1L <- get_intv_type_heading_chr(itype_1L, codebook_tb)
+    fn_labels_chr  <- make_row_footnote_labels_chr(sub_tb)
+
+    cat(sprintf('\n## %s\n\n', sub_heading_1L))
+    cat(sprintf('*Strata: %d (%d active; %d with effectiveness data) | CE Comparisons: %d Australian, %d International*\n\n',
+                nrow(sub_tb), sum(!sub_tb[['Aus_Already_Assessed']]), sum(sub_tb[['Eff_Total']] > 0L), sum(sub_tb[['Aus_Total']]), sum(sub_tb[['Intl_Total']])))
+
+    ft <- make_intv_type_menu_ft(sub_tb, fn_labels_chr)
+    cat(knitr::knit_print(ft))
+    write_row_interventions_note(sub_tb, fn_labels_chr)
+  }
+}
+```
+
+
+\newpage

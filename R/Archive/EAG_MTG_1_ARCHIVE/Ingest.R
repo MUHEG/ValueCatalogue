@@ -1,5 +1,5 @@
-# library(ready4)
-# source("R/functions.R")
+library(ready4)
+source("R/functions.R")
 aus_classifications_tb <- readxl::read_xlsx(paste0(path_to_input_1L_chr,"/","Cost_Effectiveness/","CostEffectiveness_FINAL.xlsx"), sheet = "Australian")
 int_classifications_tb <- readxl::read_xlsx(paste0(path_to_input_1L_chr,"/","Cost_Effectiveness/","CostEffectiveness_FINAL.xlsx"), sheet = "International")  
 intl_summary_tb <- readxl::read_xlsx(paste0(path_to_input_1L_chr,"/","Cost_Effectiveness/","ALL_DE_QA_Intl.xlsx"), sheet = "ALL (BI)")
@@ -22,32 +22,15 @@ effectiveness_tb <- dplyr::bind_rows(effectiveness_1_tb, effectiveness_2_tb)
 nominations_tb <- readxl::read_xlsx(paste0(path_to_input_1L_chr,"/Nominations/Survey_2_FINAL_CL.xlsx"))
 nominations_tb <- nominations_tb %>% dplyr::filter(`Candidate code`!="NO")
 nominations_tb <- nominations_tb %>% dplyr::select(-c("In CE file?"  , "Is it CE?",  "In Effectiveness file?", "Other Effectiveness Evidence? (eg grey lit)", "My thoughts", "Notes"))
-# raw_data_ls <- file_names_ls %>%
-#   purrr::map2(sheet_names_ls,
-#               ~{
-#                 path_1L_chr <- paste0(path_to_input_1L_chr,"/","Cost_Effectiveness/",.x)
-#                 if(stringr::str_sub(.x, start=-4) == ".rds"){
-#                   readRDS(path_1L_chr)
-#                 }else{
-#                   readxl::read_xlsx(path_1L_chr, sheet = .y)
-#                 }
-#               }
-#   )
-
-# ==============================================================================
-# 1. Scan Workspace & Project Folders for the Codebook Spreadsheet
-# ==============================================================================
 candidate_files_chr <- list.files(
   path       = path_to_input_1L_chr,
   pattern    = "\\.(xlsx|xls|csv)$",
   recursive  = TRUE,
   full.names = TRUE
 )
-
 cat("=== Candidate Spreadsheet Files in Project Folder ===\n")
 print(basename(candidate_files_chr))
 
-# Inspect sheet names of any Excel workbooks found
 xlsx_files_chr <- grep("\\.xlsx$", candidate_files_chr, ignore.case = TRUE, value = TRUE)
 if (length(xlsx_files_chr) > 0L && requireNamespace("readxl", quietly = TRUE)) {
   cat("\n=== Excel Sheet Names ===\n")
@@ -56,14 +39,6 @@ if (length(xlsx_files_chr) > 0L && requireNamespace("readxl", quietly = TRUE)) {
     print(readxl::excel_sheets(f_1L))
   }
 }
-
-
-
-# ==============================================================================
-# 2. Extract Unique Active Codes Currently Used in eag_menu_tb
-# ==============================================================================
-
-
 active_codes_ls <- list(
   PF_Subcategory = get_active_tokens_chr(eag_menu_tb[["PF_Subcategory"]]),
   Disorder       = get_active_tokens_chr(eag_menu_tb[["Disorder"]]),

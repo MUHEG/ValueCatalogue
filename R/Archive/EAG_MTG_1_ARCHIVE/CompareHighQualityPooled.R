@@ -1,6 +1,4 @@
-# ==============================================================================
-# 2. Filter Both Cohorts to High-Quality ("H") Studies Only
-# ==============================================================================
+
 classified_37_hq_tb <- classified_37_harm_tb %>%
   dplyr::filter(get_high_quality_lgl(.data[["Quality"]]))
 
@@ -38,14 +36,6 @@ hq_retention_tb <- tibble::tibble(
 cat("=== High-Quality ('H') Retention Summary ===\n")
 print(hq_retention_tb)
 
-# ==============================================================================
-# 3. Guarded Divergence Analyzer (Australia vs. International, HQ Only)
-# ==============================================================================
-
-
-# ==============================================================================
-# 4. Run Exact-Category & Token-Expanded High-Quality Comparisons
-# ==============================================================================
 pf_aus_hq_ls    <- make_all_pf_summaries_ls(classified_37_hq_tb)
 pf_intl_hq_ls   <- make_all_pf_summaries_ls(classified_intl_hq_tb)
 pf_pooled_hq_ls <- make_all_pf_summaries_ls(classified_pooled_hq_tb)

@@ -1,15 +1,3 @@
-
-# ==============================================================================
-# 2. Token-Level Canonical PF & SPT Normalizer
-#    - Splits missing pipe delimiters (e.g. "Consultation LiaisonStructured...")
-#    - Normalizes casing, punctuation (& vs and), and singular/plural variants
-#    - Deduplicates and sorts multi-category tokens so "A | B" == "B | A"
-# ==============================================================================
-
-
-# ==============================================================================
-# 1. Inspect All 47 Current Class_PF_Category Strings in classified_pooled_tb
-# ==============================================================================
 pf_raw_audit_tb <- classified_pooled_tb %>%
   dplyr::mutate(
     Class_PF_Category_Raw = dplyr::coalesce(.data[["Class_PF_Category"]], "<NA>")
@@ -26,9 +14,6 @@ pf_raw_audit_tb <- classified_pooled_tb %>%
 cat("=== Current Unique Class_PF_Category Strings:", nrow(pf_raw_audit_tb), "===\n")
 print(pf_raw_audit_tb, n = 60)
 
-# ==============================================================================
-# 3. Apply Normalization & Audit Before vs. After Category Mapping
-# ==============================================================================
 classified_37_harm_tb   <- transform_to_harmonize_pf_taxonomy(classified_37_harm_tb)
 classified_intl_filt_tb <- transform_to_harmonize_pf_taxonomy(classified_intl_filt_tb)
 classified_pooled_tb    <- dplyr::bind_rows(classified_37_harm_tb, classified_intl_filt_tb)
@@ -52,9 +37,6 @@ mapping_audit_tb %>%
   dplyr::filter(.data[["Changed"]]) %>%
   print(n = 50)
 
-# ==============================================================================
-# 4. Re-Export Cleaned Pooled Summaries & HTML Report
-# ==============================================================================
 summary_pooled_tb <- make_ce_summary_tb(classified_pooled_tb)
 pf_pooled_ls      <- make_all_pf_summaries_ls(classified_pooled_tb)
 html_pooled_path  <- write_vc_pipeline_outputs(
@@ -66,9 +48,6 @@ html_pooled_path  <- write_vc_pipeline_outputs(
 cat("\n=== Cleaned Pooled PF Category Summary (Australia + International) ===\n")
 print(pf_pooled_ls$by_pf_cat, n = 50)
 
-# ==============================================================================
-# 5. Build & Export Side-by-Side Australia vs. International Comparison Table
-# ==============================================================================
 pf_aus_ls  <- make_all_pf_summaries_ls(classified_37_harm_tb)
 pf_intl_ls <- make_all_pf_summaries_ls(classified_intl_filt_tb)
 

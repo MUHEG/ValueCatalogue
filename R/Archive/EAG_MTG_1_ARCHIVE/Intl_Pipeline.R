@@ -1,10 +1,6 @@
 suppressPackageStartupMessages({
   library(ready4)
 })
-
-# ------------------------------------------------------------------------------
-# 3. Configure & Run International Batch (471 rows, 2024 AUD)
-# ------------------------------------------------------------------------------
 cfg_intl_ls <- make_vc_pipeline_config_ls(
   batch_id_1L_chr           = "intl_471_2024aud",
   input_dir_1L_chr          = path_to_input_1L_chr,

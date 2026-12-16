@@ -1,6 +1,3 @@
-# ==============================================================================
-# 3. Build Filtered International & Pooled (Australia + International) Datasets
-# ==============================================================================
 classified_intl_filt_tb <- update_to_filter_intl(classified_intl_tb) %>%
   dplyr::mutate(Cohort = "International")
 
@@ -22,10 +19,6 @@ classified_pooled_tb <- dplyr::bind_rows(
   classified_37_harm_tb,
   classified_intl_filt_tb
 )
-
-# ==============================================================================
-# 4. Print Retention & Category Diagnostics
-# ==============================================================================
 diag_counts_tb <- tibble::tibble(
   Dataset = c(
     "Australia (Aus_37 harmonized)",
@@ -53,9 +46,6 @@ classified_intl_filt_tb %>%
   dplyr::count(.data[["Perspective"]], .data[["Outcome_Measure"]], sort = TRUE) %>%
   print()
 
-# ==============================================================================
-# 5. Export Updated International & New Pooled AUS + INTL Reports
-# ==============================================================================
 # 5a. Re-export filtered International batch
 summary_intl_filt_tb <- make_ce_summary_tb(classified_intl_filt_tb)
 html_intl_filt_path  <- write_vc_pipeline_outputs(

@@ -131,7 +131,7 @@ transform_to_clean_code_str <- function(vec, fallback_1L, domain_1L = "other") {
   x
 }
 
-detect_varying_features_1L <- function(df_sub, feature_cols_chr) {
+get_varying_features <- function(df_sub, feature_cols_chr) {
   y_vec <- df_sub[[".eff_bucket"]]
   if (dplyr::n_distinct(y_vec) <= 1L) return("—")
   
@@ -262,7 +262,7 @@ make_effectiveness_dist_tb <- function(eff_tb,
         .data[["Eff_Unc_N"]] == .data[["Eff_Total"]] ~ "Uncertain",
         TRUE                                         ~ "Varies by feature"
       ),
-      Variation_Features = detect_varying_features_1L(
+      Variation_Features = get_varying_features(
         dplyr::pick(dplyr::all_of(pick_cols_chr)),
         valid_feature_cols_chr
       ),

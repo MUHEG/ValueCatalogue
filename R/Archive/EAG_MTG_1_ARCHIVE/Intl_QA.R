@@ -1,7 +1,3 @@
-# ==============================================================================
-# INTERNATIONAL PIPELINE QA & FILTERING DIAGNOSTICS (471-ROW BATCH)
-# ==============================================================================
-
 # 1. Stage-by-stage row & unique study retention
 retention_tb <- tibble::tibble(
   Stage = c(

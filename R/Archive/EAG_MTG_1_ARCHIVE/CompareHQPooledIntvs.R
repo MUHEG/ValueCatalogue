@@ -1,14 +1,3 @@
-# ==============================================================================
-# 1. Normalizer for Intervention Description Codes
-# ==============================================================================
-
-
-
-
-# ==============================================================================
-# 2. Attach Intervention_Description_Code to International & Inspect Australia
-# ==============================================================================
-# 2a. International: join via .summary_row_id from intl_summary_tb
 intl_code_lookup_tb <- intl_summary_tb %>%
   dplyr::mutate(
     .summary_row_id               = dplyr::row_number(),

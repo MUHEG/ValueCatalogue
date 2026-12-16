@@ -1,35 +1,129 @@
-# ==============================================================================
-# 1. Update Word TOC Helper so Page Break Follows the Title-Page Note
-# ==============================================================================
-transform_word_toc <- function(docx_1L, date_str_1L, font_1L = "Arial") {
-  doc <- officer::read_docx(docx_1L)
-  transform_strip_word_numpr(doc[["package_dir"]])
-  doc <- tryCatch(
-    officer::cursor_reach(doc, keyword = "Value in Mind Expert Advisory Group and Project Team"),
-    error = function(e) {
-      tryCatch(
-        officer::cursor_reach(doc, keyword = date_str_1L),
-        error = function(e2) officer::cursor_begin(doc)
-      )
-    }
-  )
-  doc <- officer::body_add_break(doc)
-  doc <- officer::body_add_fpar(
-    doc,
-    officer::fpar(
-      officer::ftext(
-        "Table of Contents",
-        prop = officer::fp_text(bold = TRUE, font.size = 16, font.family = font_1L, color = "#1E293B")
-      )
-    )
-  )
-  doc <- officer::body_add_toc(doc, level = 1L)
-  doc <- officer::body_add_break(doc)
-  print(doc, target = docx_1L)
+source_hq_tb <- if (exists("classified_pooled_hq_coded_tb")) {
+  classified_pooled_hq_coded_tb
+} else {
+  classified_pooled_hq_tb
 }
 
+aus_ic_obj         <- if (exists("aus_classifications_tb")) aus_classifications_tb else NULL
+intl_ic_obj        <- if (exists("int_classifications_tb")) int_classifications_tb else NULL
+eff_source_obj     <- if (exists("effectiveness_tb")) effectiveness_tb else NULL
+
+source_hq_clean_tb <- transform_to_clean_menu_tb(source_hq_tb)
+source_hq_desc_tb  <- add_intervention_descriptions_tb(source_hq_clean_tb, aus_ic_tb = aus_ic_obj, intl_ic_tb = intl_ic_obj)
+
+col_map_ls <- list(
+  pf_cat       = get_first_col_chr(source_hq_desc_tb, c("Class_PF_Category", "PF_Category")),
+  intv_type    = get_first_col_chr(source_hq_desc_tb, c("Class_SPT_Code", "Sub_Category")),
+  intervention = get_first_col_chr(source_hq_desc_tb, c("Intervention_Description_Code", "Final_Intervention")),
+  intv_desc    = "Intervention_Description_Clean",
+  disorder     = get_first_col_chr(source_hq_desc_tb, c("Class_Disorder_Code", "Disorder", "Diagnosis")),
+  severity     = get_first_col_chr(source_hq_desc_tb, c("Class_Severity_Code", "Severity")),
+  population   = get_first_col_chr(source_hq_desc_tb, c("Class_Pop_Age_Code", "Population age code", "Class_Population", "Population")),
+  nominated    = get_first_col_chr(source_hq_desc_tb, c("Nominated", "EAG_Nominated", "Nominated_Status"))
+)
+
+ce_only_menu_tb <- make_intervention_menu_tb(source_hq_desc_tb, col_map_ls, expand_pf_tokens_1L_lgl = TRUE)
+eag_menu_tb     <- add_effectiveness_to_menu_tb(ce_only_menu_tb, eff_source_obj)
+
+# Parse Codebook & Match Active Base Codes Across Integrated Menu
+codebook_file_1L  <- file.path(path_to_input_1L_chr, "Note_and_Codes_FINAL.xlsx")
+codebook_sheet_1L <- "Notes & Codes"
+
+full_codebook_tb <- transform_to_parse_codebook(codebook_file_1L, codebook_sheet_1L)
+
+supplemental_defs_tb <- tibble::tribble(
+  ~Domain,             ~Code,                    ~Label,
+  "Disorder",          "ADJUSTMENT",             "Adjustment disorder",
+  "Disorder",          "AFFECTIVE",              "Affective disorders (mood, depressive, or bipolar spectrum disorders)",
+  "Disorder",          "AGORAPHOBIA",            "Agoraphobia",
+  "Disorder",          "INTERNALISING PROBLEMS", "Internalising problems (e.g., anxiety, depression, somatic or withdrawn symptoms in children and young people)",
+  "Disorder",          "SEPARATION ANXIETY",     "Separation anxiety disorder",
+  "Disorder",          "SOCIAL PHOBIA",          "Social phobia (social anxiety disorder)",
+  "Severity",          "FE",                     "First episode or recent-onset (see FIRST EP)",
+  "Severity",          "SUBCLINICAL",            "Subclinical / subthreshold symptoms without a formal clinical diagnosis (see SUBTHRESHOLD)",
+  "Severity",          "UNDIAGNOSED",            "Undiagnosed population (elevated symptoms or risk without a formal clinical diagnosis)",
+  "Intervention Type", "Brief",                  "Brief psychological therapy / brief structured intervention",
+  "Intervention Type", "CAT",                    "Cognitive analytic therapy",
+  "Intervention Type", "MBCT",                   "Mindfulness-based cognitive therapy",
+  "Intervention Type", "MCBT",                   "Mindfulness-based cognitive therapy (MBCT)",
+  "Intervention Type", "Mixed",                  "Mixed / multi-component psychological or psychosocial intervention",
+  "Intervention Type", "PM",                     "Problem Management Plus (WHO brief psychological intervention)",
+  "Intervention Type", "PP",                     "Positive psychology / psychodynamic psychotherapy",
+  "Intervention Type", "TF-CBT",                 "Trauma-focused cognitive behavioural therapy"
+) %>%
+  dplyr::mutate(
+    Code_Norm = stringr::str_to_upper(stringr::str_replace_all(.data[["Code"]], "[-_]+", " "))
+  )
+
+known_norm_codes_chr <- unique(c(full_codebook_tb[["Code_Norm"]], supplemental_defs_tb[["Code_Norm"]]))
+
+raw_intv_type_vec   <- c(
+  if (!is.na(col_map_ls[["intv_type"]])) source_hq_desc_tb[[col_map_ls[["intv_type"]]]] else character(),
+  eag_menu_tb[["Intervention_Type"]]
+)
+intv_type_codes_chr <- sort(unique(c("Mixed", get_base_menu_codes_chr(raw_intv_type_vec, known_norm_codes_chr))))
+
+active_base_tb <- tibble::tibble(
+  Domain = c(
+    rep("Intervention Type", length(intv_type_codes_chr)),
+    rep("Disorder",          length(get_base_menu_codes_chr(eag_menu_tb[["Disorder"]],   known_norm_codes_chr))),
+    rep("Severity",          length(get_base_menu_codes_chr(eag_menu_tb[["Severity"]],   known_norm_codes_chr))),
+    rep("Population",        length(get_base_menu_codes_chr(eag_menu_tb[["Population"]], known_norm_codes_chr)))
+  ),
+  Code = c(
+    intv_type_codes_chr,
+    get_base_menu_codes_chr(eag_menu_tb[["Disorder"]],   known_norm_codes_chr),
+    get_base_menu_codes_chr(eag_menu_tb[["Severity"]],   known_norm_codes_chr),
+    get_base_menu_codes_chr(eag_menu_tb[["Population"]], known_norm_codes_chr)
+  )
+) %>%
+  dplyr::mutate(
+    Code_Norm = stringr::str_to_upper(stringr::str_replace_all(.data[["Code"]], "[-_]+", " "))
+  )
+
+excel_any_domain_tb <- full_codebook_tb %>%
+  dplyr::distinct(.data[["Code_Norm"]], .keep_all = TRUE) %>%
+  dplyr::select("Code_Norm", Excel_Code_Any = "Code", Excel_Label_Any = "Label")
+
+active_codebook_tb <- active_base_tb %>%
+  dplyr::left_join(
+    dplyr::select(full_codebook_tb, "Domain", "Code_Norm", Excel_Code = "Code", Excel_Label = "Label"),
+    by = c("Domain", "Code_Norm")
+  ) %>%
+  dplyr::left_join(excel_any_domain_tb, by = "Code_Norm") %>%
+  dplyr::left_join(
+    dplyr::select(supplemental_defs_tb, "Domain", "Code_Norm", Supp_Label = "Label"),
+    by = c("Domain", "Code_Norm")
+  ) %>%
+  dplyr::transmute(
+    Domain = .data[["Domain"]],
+    Code   = dplyr::coalesce(.data[["Excel_Code"]], .data[["Excel_Code_Any"]], .data[["Code"]]),
+    Label  = dplyr::coalesce(
+      .data[["Excel_Label"]],
+      .data[["Excel_Label_Any"]],
+      .data[["Supp_Label"]],
+      "— (Definition not found in codebook)"
+    )
+  ) %>%
+  dplyr::distinct(.data[["Domain"]], .data[["Code"]], .keep_all = TRUE)
+
+cat("=== Unmapped Codebook Entries Remaining:", sum(stringr::str_starts(active_codebook_tb[["Label"]], "—")), "===\n")
+
 # ==============================================================================
-# 2. Write Updated R Markdown Template & Render PDF, Word, and HTML
+# 6. Save RDS Inputs, Build Landscape Word Reference & Render PDF, Word, HTML
+# ==============================================================================
+out_dir_1L     <- cfg_pooled_hq_ls[["output_dir_1L_chr"]]
+menu_rds_1L    <- file.path(out_dir_1L, "eag_intervention_menu_data.rds")
+cb_rds_1L      <- file.path(out_dir_1L, "eag_codebook_lookup.rds")
+ref_docx_1L    <- file.path(out_dir_1L, "eag_landscape_ref.docx")
+report_date_1L <- format(Sys.Date(), "%d %B %Y")
+
+saveRDS(eag_menu_tb, menu_rds_1L)
+saveRDS(active_codebook_tb, cb_rds_1L)
+make_landscape_ref_docx(ref_docx_1L)
+
+# ==============================================================================
+# Write Clean R Markdown Template (Non-Recursive Heading Lookup) & Render
 # ==============================================================================
 rmd_path_1L <- file.path(out_dir_1L, "eag_intervention_menu.Rmd")
 font_1L     <- if (.Platform[["OS.type"]] == "windows") "Arial" else "Helvetica"
@@ -62,8 +156,6 @@ rmd_lines_chr <- c(
   "  - \\renewcommand{\\tableofcontents}{\\clearpage\\oldtableofcontents\\clearpage}",
   "---",
   "",
-  "**Note:** *This report contains unpublished research findings and is not for dissemination outside the Value in Mind Expert Advisory Group and Project Team.*",
-  "",
   "```{r setup, include=FALSE}",
   "knitr::opts_chunk[['set']](echo = FALSE, message = FALSE, warning = FALSE)",
   "library(dplyr)",
@@ -77,7 +169,6 @@ rmd_lines_chr <- c(
   "unique_aus_n  <- dplyr::coalesce(attr(menu_tb, 'unique_aus_total'),  sum(menu_tb[['Aus_Total']]))",
   "unique_intl_n <- dplyr::coalesce(attr(menu_tb, 'unique_intl_total'), sum(menu_tb[['Intl_Total']]))",
   "unique_eff_n  <- dplyr::coalesce(attr(menu_tb, 'unique_eff_total'),  sum(menu_tb[['Eff_Total']]))",
-  "unique_nom_n  <- dplyr::coalesce(attr(menu_tb, 'unique_nom_total'),  0L)",
   "",
   "flextable::set_flextable_defaults(",
   sprintf("  font.family = '%s',", font_1L),
@@ -114,16 +205,6 @@ rmd_lines_chr <- c(
   "    }",
   "    paste0(chars, collapse = '')",
   "  }, character(1L))",
-  "}",
-  "",
-  "make_row_footnote_labels_chr <- function(sub_tb) {",
-  "  desc_chr     <- stringr::str_squish(as.character(sub_tb[['Specific_Interventions']]))",
-  "  has_desc_lgl <- !is.na(desc_chr) & nzchar(desc_chr) & !desc_chr %in% c('—', '-', 'NA', 'No detailed intervention description recorded.')",
-  "  labels_chr   <- rep(NA_character_, nrow(sub_tb))",
-  "  if (any(has_desc_lgl)) {",
-  "    labels_chr[has_desc_lgl] <- make_alpha_footnote_labels_chr(sum(has_desc_lgl))",
-  "  }",
-  "  labels_chr",
   "}",
   "",
   "get_intv_type_heading_chr <- function(intv_type_1L, cb_tb) {",
@@ -183,11 +264,7 @@ rmd_lines_chr <- c(
   "make_intv_type_menu_ft <- function(sub_tb, fn_labels_chr) {",
   "  disp_tb <- sub_tb %>%",
   "    dplyr::transmute(",
-  "      Category    = dplyr::if_else(",
-  "        !is.na(fn_labels_chr) & nzchar(fn_labels_chr),",
-  "        sprintf('%s (%s)', .data[['Intervention']], fn_labels_chr),",
-  "        as.character(.data[['Intervention']])",
-  "      ),",
+  "      Category    = sprintf('%s (%s)', .data[['Intervention']], fn_labels_chr),",
   "      Disorder    = .data[['Disorder']],",
   "      Severity    = .data[['Severity']],",
   "      Population  = .data[['Population']],",
@@ -280,14 +357,15 @@ rmd_lines_chr <- c(
   "}",
   "",
   "write_row_interventions_note <- function(sub_tb, fn_labels_chr) {",
-  "  valid_idx <- which(!is.na(fn_labels_chr) & nzchar(fn_labels_chr))",
-  "  if (length(valid_idx) == 0L) return(invisible(NULL))",
-  "",
   "  cat('\\n\\n**Note — Included services and supports;**\\n\\n')",
-  "  for (r_idx in valid_idx) {",
-  "    raw_desc_1L   <- sub_tb[['Specific_Interventions']][r_idx]",
-  "    items_chr     <- unlist(stringr::str_split(raw_desc_1L, stringr::fixed(' || ')))",
-  "    desc_clean_1L <- transform_to_escaped_md(paste(items_chr, collapse = '; '))",
+  "  for (r_idx in seq_len(nrow(sub_tb))) {",
+  "    raw_desc_1L <- sub_tb[['Specific_Interventions']][r_idx]",
+  "    if (is.na(raw_desc_1L) || raw_desc_1L == '—') {",
+  "      desc_clean_1L <- 'No detailed intervention description recorded.'",
+  "    } else {",
+  "      items_chr     <- unlist(stringr::str_split(raw_desc_1L, stringr::fixed(' || ')))",
+  "      desc_clean_1L <- transform_to_escaped_md(paste(items_chr, collapse = '; '))",
+  "    }",
   "    cat(sprintf('**(%s)** %s\\n\\n', fn_labels_chr[r_idx], desc_clean_1L))",
   "  }",
   "}",
@@ -297,14 +375,14 @@ rmd_lines_chr <- c(
   "",
   "## How to Read This Intervention Menu",
   "",
-  "This menu integrates **`r unique_aus_n` Australian** and **`r unique_intl_n` International** **high-quality (`Quality = H`)** economic evaluation comparisons of in-scope services and supports with **`r unique_eff_n` effectiveness evidence syntheses** and **`r unique_nom_n` stakeholder nominations**, organised by **Chapter (Planning Framework Category) > Subsection (Intervention Type) > Category > Disorder > Severity > Population (Age Group)**.",
+  "This menu integrates **`r unique_aus_n` Australian** and **`r unique_intl_n` International** **high-quality (`Quality = H`)** non-pharmacological, non-neuromodulation economic evaluation comparisons with **`r unique_eff_n` effectiveness evidence syntheses**, organised by **Chapter (PF Category) > Subsection (Intervention Type) > Category > Disorder > Severity > Population (Age Group)** (`r nrow(menu_tb)` chapter-stratum rows across `r dplyr::n_distinct(menu_tb[['PF_Category']])` Planning Framework categories). Cost-effectiveness cells report `n (%)` within each cohort and row; strata represented only in the effectiveness evidence base display `—` for cost-effectiveness results.",
   "",
   "**Grouping & Multi-Category Rules:**",
   "",
-  "* **Multi-Category Assignment:** Comparisons spanning multiple Planning Framework categories appear under **every** applicable Planning Framework Category chapter so each service chapter captures all relevant evidence.",
-  "* **Mixed Intervention Types:** Within each Planning Framework Category chapter, all multi-component `Mixed:` intervention combinations are consolidated into a single **Mixed** subsection.",
+  "* **Multi-Category Assignment:** Comparisons spanning multiple Planning Framework categories appear under **every** applicable PF Category chapter so each service chapter captures all relevant evidence.",
+  "* **Mixed Intervention Types:** Within each PF Category chapter, all multi-component `Mixed:` intervention combinations are consolidated into a single **Mixed** subsection.",
   "* **Effectiveness Synthesis:** Where 100% of effectiveness records for a stratum share a single outcome (`Yes`, `No`, or `Uncertain`), that value is shown in **Effective**; where outcomes differ within the stratum (`Varies by feature`), **Variation by Feature** identifies which delivery or population attributes account for the difference.",
-  "* **Table Footnotes:** Where detailed intervention descriptions are recorded, table rows carry an alphabetical label `(a)`, `(b)`, … in the **Category** column keyed to the **Note — Included services and supports;** list directly beneath the table.",
+  "* **Table Footnotes:** Each table row carries an alphabetical label `(a)`, `(b)`, … in the **Category** column keyed to the **Note — Included services and supports;** list directly beneath the table.",
   "",
   "```{r legend-table}",
   "legend_tb <- tibble::tibble(",
@@ -397,7 +475,7 @@ rmd_lines_chr <- c(
   "  for (itype_1L in intv_types_chr) {",
   "    sub_tb         <- dplyr::filter(cat_tb, .data[['Intervention_Type']] == itype_1L)",
   "    sub_heading_1L <- get_intv_type_heading_chr(itype_1L, codebook_tb)",
-  "    fn_labels_chr  <- make_row_footnote_labels_chr(sub_tb)",
+  "    fn_labels_chr  <- make_alpha_footnote_labels_chr(nrow(sub_tb))",
   "",
   "    cat(sprintf('\\n## %s\\n\\n', sub_heading_1L))",
   "    cat(sprintf('*Strata: %d (%d active; %d with effectiveness data) | CE Comparisons: %d Australian, %d International*\\n\\n',",
@@ -410,9 +488,7 @@ rmd_lines_chr <- c(
   "}",
   "```"
 )
-
 writeLines(rmd_lines_chr, rmd_path_1L)
-
 # write_rendered_interventions_menu("pdf_document",  "pdf",  rmd_path_1L, out_dir_1L, report_date_1L, font_1L)
 write_rendered_interventions_menu("word_document", "docx", rmd_path_1L, out_dir_1L, report_date_1L, font_1L)
 write_rendered_interventions_menu("html_document", "html", rmd_path_1L, out_dir_1L, report_date_1L, font_1L)

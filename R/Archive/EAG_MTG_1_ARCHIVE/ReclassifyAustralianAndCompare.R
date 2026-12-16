@@ -1,8 +1,3 @@
-
-
-# ==============================================================================
-# 1. Inspect Raw Aus_37 Intervention Description Fields & Map Canonical Codes
-# ==============================================================================
 aus_hq_ids_chr <- unique(classified_37_hq_tb[["Paper_id"]])
 
 if (exists("raw_37_ls") && is.list(raw_37_ls) && is.data.frame(raw_37_ls$summary)) {
